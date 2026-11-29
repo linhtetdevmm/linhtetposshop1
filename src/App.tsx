@@ -12,6 +12,7 @@ import {
   PanelLeftOpen,
   Plus,
   ReceiptText,
+  ScanBarcode,
   Settings,
   Shield,
   ShieldCheck,
@@ -45,6 +46,7 @@ import { AccessGateScreen } from './components/AccessGateScreen';
 import { DashboardView } from './components/views/DashboardView';
 import { PosSalesView } from './components/views/PosSalesView';
 import { ProductsView } from './components/views/ProductsView';
+import { BarcodesView } from './components/views/BarcodesView';
 import { PurchasesView } from './components/views/PurchasesView';
 import { StockView } from './components/views/StockView';
 import { DebtsView } from './components/views/DebtsView';
@@ -161,6 +163,7 @@ function PosShell() {
     { id: 'dashboard', label: t('navDashboard'), Icon: LayoutDashboard },
     { id: 'pos', label: t('navPos'), Icon: ShoppingCart },
     { id: 'products', label: t('navProducts'), Icon: Package },
+    { id: 'barcodes', label: t('navBarcodes'), Icon: ScanBarcode },
     { id: 'purchases', label: t('navPurchases'), Icon: ShoppingBag },
     { id: 'stock', label: t('navStock'), Icon: Boxes },
     { id: 'debts', label: t('navDebts'), Icon: Wallet },
@@ -618,6 +621,7 @@ function PosShell() {
             <PosSalesView onOpenVoucher={(sale) => setVoucherSale(sale)} />
           )}
           {activeTab === 'products' && <ProductsView />}
+          {activeTab === 'barcodes' && <BarcodesView />}
           {activeTab === 'purchases' && <PurchasesView />}
           {activeTab === 'stock' && (
             <StockView

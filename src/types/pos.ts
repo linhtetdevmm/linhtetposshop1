@@ -4,6 +4,7 @@ export type NavTab =
   | 'dashboard'
   | 'pos'
   | 'products'
+  | 'barcodes'
   | 'purchases'
   | 'stock'
   | 'debts'

@@ -6,6 +6,7 @@ export const translations = {
     navDashboard: 'ပင်မဒက်ရှ်ဘုတ်',
     navPos: 'အရောင်းကောင်တာ (POS)',
     navProducts: 'ကုန်ပစ္စည်းများ',
+    navBarcodes: 'ဘားကုဒ်ထုတ်ရန်',
     navPurchases: 'အဝယ်စာရင်း',
     navStock: 'ကုန်လက်ကျန်',
     navDebts: 'အကြွေးစာရင်း',
@@ -124,6 +125,22 @@ export const translations = {
     imageUrlPlaceholder: 'သို့မဟုတ် ပုံလင့် (https://...) ထည့်ပါ',
     removeImage: 'ပုံဖယ်မည်',
     imageOptionalHint: 'ပုံအရွယ်အစားကို အလိုအလျောက် ချုံ့သိမ်းပေးပါမည်။',
+
+    // Product Barcodes
+    barcodeShowShop: 'ဆိုင်အမည်ပြ',
+    barcodeShowPrice: 'ရောင်းဈေးပြ',
+    barcodeLabelSize: 'စတစ်ကာအရွယ်အစား',
+    barcodeCompact: 'အသေး (45×28mm)',
+    barcodeStandard: 'ပုံမှန် (58×36mm)',
+    barcodeCopies: 'ထုတ်မည့်အရေအတွက်',
+    barcodeSelectAll: 'အားလုံး ၁ ခုစီရွေး',
+    barcodeClearAll: 'ရွေးထားတာရှင်း',
+    barcodeExportSheet: 'A4 Sticker PDF ထုတ်မည်',
+    barcodeDownloadPng: 'PNG',
+    barcodeDownloadPdf: 'PDF',
+    barcodeCopySku: 'SKU ကူးမည်',
+    barcodeCopied: 'SKU ကူးယူပြီးပါပြီ',
+    barcodeEmpty: 'ဘားကုဒ်ထုတ်ရန် ပစ္စည်းမရှိသေးပါ။',
 
     // Purchases
     newPurchase: 'အဝယ်စာရင်းအသစ်',
@@ -252,6 +269,7 @@ export const translations = {
     navDashboard: 'Dashboard',
     navPos: 'POS Counter',
     navProducts: 'Products',
+    navBarcodes: 'Product Barcodes',
     navPurchases: 'Purchases',
     navStock: 'Stock Control',
     navDebts: 'Debts Ledger',
@@ -370,6 +388,22 @@ export const translations = {
     imageUrlPlaceholder: 'Or paste image URL (https://...)',
     removeImage: 'Remove',
     imageOptionalHint: 'Auto-compressed for fast sync and offline use.',
+
+    // Product Barcodes
+    barcodeShowShop: 'Show Shop Name',
+    barcodeShowPrice: 'Show Price',
+    barcodeLabelSize: 'Label Size',
+    barcodeCompact: 'Compact (45×28mm)',
+    barcodeStandard: 'Standard (58×36mm)',
+    barcodeCopies: 'Copies',
+    barcodeSelectAll: 'Select All (×1)',
+    barcodeClearAll: 'Clear',
+    barcodeExportSheet: 'Export A4 Sheet (PDF)',
+    barcodeDownloadPng: 'PNG',
+    barcodeDownloadPdf: 'PDF',
+    barcodeCopySku: 'Copy SKU',
+    barcodeCopied: 'SKU copied',
+    barcodeEmpty: 'No products found to generate barcodes.',
 
     // Purchases
     newPurchase: 'New Purchase',
