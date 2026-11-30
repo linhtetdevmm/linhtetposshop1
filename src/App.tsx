@@ -46,6 +46,7 @@ import { LowStockNotification } from './components/LowStockNotification';
 import { SubscriptionBadge } from './components/SubscriptionBadge';
 import { BranchSwitcher } from './components/BranchSwitcher';
 import { RoleSwitcher } from './components/RoleSwitcher';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { AccessGateScreen } from './components/AccessGateScreen';
 import { DashboardView } from './components/views/DashboardView';
 import { PosSalesView } from './components/views/PosSalesView';
@@ -526,6 +527,7 @@ function PosShell() {
                   </div>
                 </button>
               )}
+              <PWAInstallButton lang={lang} variant="drawer" />
               <div className="flex gap-2">
                 <button
                   onClick={() => setLang(lang === 'my' ? 'en' : 'my')}
@@ -612,6 +614,11 @@ function PosShell() {
                 setSettingsTab(isAdmin ? 'cloud' : 'profile');
                 setActiveTab('settings');
               }}
+            />
+            <PWAInstallButton
+              lang={lang}
+              variant="topbar"
+              className="hidden sm:inline-flex"
             />
             {effectivePermissions.usePos && (
               <button

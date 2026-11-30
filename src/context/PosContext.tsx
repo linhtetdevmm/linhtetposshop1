@@ -86,6 +86,7 @@ import {
 import { sanitizeProductImageUrl } from '../lib/imageUtils';
 import {
   checkClientSupabaseHealth,
+  configureRuntimeSupabaseAnonKey,
   deleteSupabaseBranch,
   deleteSupabaseDebt,
   deleteSupabaseDelivery,
@@ -100,11 +101,13 @@ import {
   fetchSupabaseUserLicense,
   getClientSupabase,
   isClientSupabaseConfigured,
+  mapSupabaseUser,
   normalizeStaffPermissions,
   onSupabaseAuthChange,
   pullPosDataDirectFromSupabase,
   pushPosDataDirectToSupabase,
   redeemSupabaseAccessPass,
+  setSupabaseProxyMode,
   signInWithSupabaseEmail,
   signInWithSupabasePassLink,
   signOutSupabase,
@@ -489,6 +492,76 @@ function saveStoredOperator(uid: string, state: StoredOperatorState) {
   }
 }
 
+function saveCachedSupabaseLicense(uid: string, license: UserLicense | null, pass: AccessPass | null) {
+  try {
+    const key = `linpos_cached_license_${uid}`;
+    if (!license) {
+      localStorage.removeItem(key);
+      return;
+    }
+    localStorage.setItem(key, JSON.stringify({ license, pass, cachedAt: Date.now() }));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadCachedSupabaseLicense(
+  uid: string
+): { license: UserLicense | null; pass: AccessPass | null } | null {
+  try {
+    const raw = localStorage.getItem(`linpos_cached_license_${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      license?: UserLicense | null;
+      pass?: AccessPass | null;
+    };
+    if (!parsed || !parsed.license) return null;
+    return { license: parsed.license, pass: parsed.pass ?? null };
+  } catch {
+    return null;
+  }
+}
+
+interface CachedCloudShopDataset {
+  shop: ShopSettings;
+  products: Product[];
+  sales: Sale[];
+  purchases: Purchase[];
+  stockLogs: StockLog[];
+  debts: Debt[];
+  expenses: Expense[];
+  deliveries: Delivery[];
+}
+
+function saveCachedCloudShopData(shopId: string, data: CachedCloudShopDataset) {
+  try {
+    localStorage.setItem(`linpos_cloud_cache_${shopId}`, JSON.stringify(data));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function loadCachedCloudShopData(shopId: string): CachedCloudShopDataset | null {
+  try {
+    const raw = localStorage.getItem(`linpos_cloud_cache_${shopId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedCloudShopDataset>;
+    if (!parsed || !parsed.shop || !Array.isArray(parsed.products)) return null;
+    return {
+      shop: parsed.shop,
+      products: parsed.products,
+      sales: Array.isArray(parsed.sales) ? parsed.sales : [],
+      purchases: Array.isArray(parsed.purchases) ? parsed.purchases : [],
+      stockLogs: Array.isArray(parsed.stockLogs) ? parsed.stockLogs : [],
+      debts: Array.isArray(parsed.debts) ? parsed.debts : [],
+      expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+      deliveries: Array.isArray(parsed.deliveries) ? parsed.deliveries : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
 function getLocalStorageKeyForShop(shopId: string): string {
   return shopId === 'local_demo' ? LOCAL_STORAGE_KEY : `${LOCAL_STORAGE_KEY}__${shopId}`;
 }
@@ -587,7 +660,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [firebaseAuthLoaded, setFirebaseAuthLoaded] = useState(false);
   const user: AuthUser | null = supabaseUser ?? firebaseUser;
   const authReady = supabaseAuthLoaded && firebaseAuthLoaded;
-  const supabaseAuthReady = isClientSupabaseConfigured();
+  const [supabaseAuthReady, setSupabaseAuthReady] = useState<boolean>(() =>
+    isClientSupabaseConfigured()
+  );
   const [loadingData, setLoadingData] = useState(false);
   const [lang, setLangState] = useState<Language>(() => {
     const saved = localStorage.getItem('shwepos_lang');
@@ -772,7 +847,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [darkMode]);
 
-  // Live backend & Supabase health probe (Server Proxy + Static Web Client Direct fallback)
+  // Live backend & Supabase health probe (Same-Origin Proxy + Static Web Client Direct fallback)
   const refreshCloudHealth = useCallback(async (force = false) => {
     const clientSupa = isClientSupabaseConfigured();
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -791,10 +866,34 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const data = (await r.json()) as {
           telegramConfigured?: boolean;
           supabaseConfigured?: boolean;
+          supabaseProxyReady?: boolean;
+          supabasePublicAnonKey?: string;
           supabaseReachable?: boolean | null;
           supabaseError?: string | null;
           checkedAt?: string;
         };
+
+        if (data.supabaseProxyReady) {
+          setSupabaseProxyMode(true);
+        }
+        if (data.supabasePublicAnonKey && !isClientSupabaseConfigured()) {
+          if (configureRuntimeSupabaseAnonKey(data.supabasePublicAnonKey)) {
+            setSupabaseAuthReady(true);
+            const supa = getClientSupabase();
+            if (supa) {
+              supa.auth
+                .getSession()
+                .then(({ data: sessData }) => {
+                  setSupabaseUser(mapSupabaseUser(sessData.session?.user ?? null));
+                  setSupabaseAuthLoaded(true);
+                })
+                .catch(() => {
+                  setSupabaseAuthLoaded(true);
+                });
+            }
+          }
+        }
+
         const serverSupa = Boolean(data.supabaseConfigured);
         if (serverSupa) {
           setIntegrations({
@@ -810,7 +909,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
         // Server responded, but Supabase env is not set on server -> check static Web client keys
-        if (clientSupa) {
+        if (clientSupa || isClientSupabaseConfigured()) {
           const probe = await checkClientSupabaseHealth();
           setIntegrations({
             telegramConfigured: Boolean(data.telegramConfigured),
@@ -834,6 +933,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       // Static Web host (no Express /api route)
+      if (r.status === 404 || !contentType.includes('application/json')) {
+        setSupabaseProxyMode(false);
+      }
       if (clientSupa) {
         const probe = await checkClientSupabaseHealth();
         setIntegrations((prev) => ({
@@ -968,6 +1070,22 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [authReady, user, activeShopId, shop, products, sales, purchases, stockLogs, debts, expenses, deliveries]);
 
+  // Cache active Supabase shop state locally for offline / unstable network resilience
+  useEffect(() => {
+    if (!authReady || !user || user.provider !== 'supabase' || loadingData) return;
+    if (!activeShopId || shop.ownerId !== activeShopId) return;
+    saveCachedCloudShopData(activeShopId, {
+      shop,
+      products,
+      sales,
+      purchases,
+      stockLogs,
+      debts,
+      expenses,
+      deliveries,
+    });
+  }, [authReady, user, loadingData, activeShopId, shop, products, sales, purchases, stockLogs, debts, expenses, deliveries]);
+
   // Ensure root /shops/{uid} document exists before subcollection writes (Master Gate invariant)
   const ensureShopDoc = useCallback(async (uid: string, displayName?: string | null) => {
     if (shopDocReadyRef.current === uid) return;
@@ -997,7 +1115,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // Dual Auth listeners (Supabase primary when signed in + Firebase fallback)
+  // Dual Auth listeners (Supabase primary via same-origin proxy + non-blocking Firebase fallback)
   useEffect(() => {
     const unsubSb = onSupabaseAuthChange((sbUser, resolved) => {
       setSupabaseUser(sbUser);
@@ -1016,7 +1134,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       setFirebaseAuthLoaded(true);
     });
+    // Never stall app boot if Firebase/Google endpoints are blocked without VPN
+    const fbTimeoutId = window.setTimeout(() => {
+      setFirebaseAuthLoaded(true);
+    }, 1500);
     return () => {
+      window.clearTimeout(fbTimeoutId);
       unsubSb();
       unsubFb();
     };
@@ -1093,16 +1216,33 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (user.provider === 'supabase') {
       let active = true;
       fetchSupabaseUserLicense(user.uid)
-        .then(({ license, pass }) => {
+        .then(({ license, pass, error }) => {
           if (!active) return;
+          if (error) {
+            const cached = loadCachedSupabaseLicense(user.uid);
+            if (cached) {
+              setActiveLicense(cached.license);
+              setActivePass(cached.pass);
+              setLicenseReady(true);
+              return;
+            }
+          } else {
+            saveCachedSupabaseLicense(user.uid, license, pass);
+          }
           setActiveLicense(license);
           setActivePass(pass);
           setLicenseReady(true);
         })
         .catch(() => {
           if (!active) return;
-          setActiveLicense(null);
-          setActivePass(null);
+          const cached = loadCachedSupabaseLicense(user.uid);
+          if (cached) {
+            setActiveLicense(cached.license);
+            setActivePass(cached.pass);
+          } else {
+            setActiveLicense(null);
+            setActivePass(null);
+          }
           setLicenseReady(true);
         });
       return () => {
@@ -1648,11 +1788,34 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLoadingData(true);
 
     if (user.provider === 'supabase') {
+      const applyCachedOfflineData = (): boolean => {
+        const cached = loadCachedCloudShopData(uid);
+        if (!cached) return false;
+        setShop(cached.shop);
+        setProducts(cached.products);
+        setSales(cached.sales);
+        setPurchases(cached.purchases);
+        setStockLogs(cached.stockLogs);
+        setDebts(cached.debts);
+        setExpenses(cached.expenses);
+        setDeliveries(cached.deliveries);
+        setStaffMembers(loadLocalStaffMembers(uid));
+        return true;
+      };
+
       pullPosDataDirectFromSupabase(uid)
         .then(async (res) => {
           if (!active) return;
           if (!res.ok || !res.data) {
-            if (res.error) {
+            const usedCache = applyCachedOfflineData();
+            if (usedCache) {
+              showToast(
+                lang === 'my'
+                  ? 'အင်တာနက် ယာယီပြတ်တောက်နေသဖြင့် စက်ထဲရှိ Cache ဒေတာဖြင့် ဖွင့်ထားပါသည်။'
+                  : 'Network unreachable — loaded offline cached shop data.',
+                'info'
+              );
+            } else if (res.error) {
               showToast(res.error, 'error');
             }
             setLoadingData(false);
@@ -1689,6 +1852,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             telegramEnabled: shopData.telegramEnabled || Boolean(localTg?.enabled && localTg?.botToken && localTg?.chatId),
             adminPinHash: remotePin || loadShopAdminPinHash(uid),
           };
+          const mappedProducts = (res.data.products || []).map((item) => ({ ...item, ownerId: uid }));
+          const mappedSales = (res.data.sales || []).map((item) => ({ ...item, ownerId: uid }));
+          const mappedPurchases = (res.data.purchases || []).map((item) => ({ ...item, ownerId: uid }));
+          const mappedLogs = (res.data.stockLogs || []).map((item) => ({ ...item, ownerId: uid }));
+          const mappedDebts = (res.data.debts || []).map((item) => ({ ...item, ownerId: uid }));
+          const mappedExpenses = (res.data.expenses || []).map((item) => ({ ...item, ownerId: uid }));
+          const mappedDeliveries = (res.data.deliveries || []).map((item) => ({ ...item, ownerId: uid }));
+
           setShop(mergedShop);
           setBranches((prev) => {
             const branchEntry: ShopBranch = {
@@ -1707,13 +1878,25 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               exists ? prev.map((b) => (b.shopId === uid ? branchEntry : b)) : [...prev, branchEntry]
             );
           });
-          setProducts((res.data.products || []).map((item) => ({ ...item, ownerId: uid })));
-          setSales((res.data.sales || []).map((item) => ({ ...item, ownerId: uid })));
-          setPurchases((res.data.purchases || []).map((item) => ({ ...item, ownerId: uid })));
-          setStockLogs((res.data.stockLogs || []).map((item) => ({ ...item, ownerId: uid })));
-          setDebts((res.data.debts || []).map((item) => ({ ...item, ownerId: uid })));
-          setExpenses((res.data.expenses || []).map((item) => ({ ...item, ownerId: uid })));
-          setDeliveries((res.data.deliveries || []).map((item) => ({ ...item, ownerId: uid })));
+          setProducts(mappedProducts);
+          setSales(mappedSales);
+          setPurchases(mappedPurchases);
+          setStockLogs(mappedLogs);
+          setDebts(mappedDebts);
+          setExpenses(mappedExpenses);
+          setDeliveries(mappedDeliveries);
+
+          saveCachedCloudShopData(uid, {
+            shop: mergedShop,
+            products: mappedProducts,
+            sales: mappedSales,
+            purchases: mappedPurchases,
+            stockLogs: mappedLogs,
+            debts: mappedDebts,
+            expenses: mappedExpenses,
+            deliveries: mappedDeliveries,
+          });
+
           const staffRes = await fetchSupabaseStaff(uid);
           if (active) {
             if (staffRes.ok && !staffRes.tableMissing) {
@@ -1727,7 +1910,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })
         .catch((err) => {
           console.error('Supabase load error:', err);
-          if (active) setLoadingData(false);
+          if (active) {
+            applyCachedOfflineData();
+            setLoadingData(false);
+          }
         });
       return () => {
         active = false;

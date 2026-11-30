@@ -24,6 +24,23 @@ function getTelegramConfig() {
   return { token, chatId };
 }
 
+function isSafePublicSupabaseKey(key: string): boolean {
+  const trimmed = key.trim();
+  if (!trimmed || trimmed.startsWith('sb_secret_')) return false;
+  const parts = trimmed.split('.');
+  if (parts.length === 3) {
+    try {
+      const json = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+        role?: string;
+      };
+      if (json.role && json.role !== 'anon') return false;
+    } catch {
+      // Allow publishable keys
+    }
+  }
+  return true;
+}
+
 function getSupabaseConfig() {
   const url = (
     process.env.SUPABASE_URL ||
@@ -40,7 +57,15 @@ function getSupabaseConfig() {
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
     ''
   ).trim();
-  return { url, key };
+  const publicAnonCandidates = [
+    process.env.SUPABASE_ANON_KEY,
+    process.env.VITE_SUPABASE_ANON_KEY,
+    process.env.SUPABASE_PUBLISHABLE_KEY,
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+  ].map((v) => (v || '').trim());
+  const publicAnonKey = publicAnonCandidates.find(isSafePublicSupabaseKey) || '';
+  return { url, key, publicAnonKey };
 }
 
 export default async function handler(req: VercelReq, res: VercelRes) {
@@ -49,7 +74,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   }
 
   const { token, chatId } = getTelegramConfig();
-  const { url, key } = getSupabaseConfig();
+  const { url, key, publicAnonKey } = getSupabaseConfig();
   const supabaseConfigured = Boolean(url && key);
 
   let supabaseReachable: boolean | null = null;
@@ -80,6 +105,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   return res.status(200).json({
     telegramConfigured: Boolean(token && chatId),
     supabaseConfigured,
+    supabaseProxyReady: Boolean(url),
+    supabasePublicAnonKey: publicAnonKey || undefined,
     supabaseReachable,
     supabaseError,
     checkedAt,

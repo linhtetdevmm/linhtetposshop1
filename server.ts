@@ -22,6 +22,23 @@ function getTelegramConfig() {
   return { token, chatId };
 }
 
+function isSafePublicSupabaseKey(key: string): boolean {
+  const trimmed = key.trim();
+  if (!trimmed || trimmed.startsWith('sb_secret_')) return false;
+  const parts = trimmed.split('.');
+  if (parts.length === 3) {
+    try {
+      const json = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+        role?: string;
+      };
+      if (json.role && json.role !== 'anon') return false;
+    } catch {
+      // Allow publishable keys
+    }
+  }
+  return true;
+}
+
 function getSupabaseConfig() {
   const url = (
     process.env.SUPABASE_URL ||
@@ -38,12 +55,193 @@ function getSupabaseConfig() {
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
     ''
   ).trim();
-  return { url, key };
+  const publicAnonCandidates = [
+    process.env.SUPABASE_ANON_KEY,
+    process.env.VITE_SUPABASE_ANON_KEY,
+    process.env.SUPABASE_PUBLISHABLE_KEY,
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+  ].map((v) => (v || '').trim());
+  const publicAnonKey = publicAnonCandidates.find(isSafePublicSupabaseKey) || '';
+  return { url, key, publicAnonKey };
+}
+
+const SB_PROXY_ALLOWED_PREFIXES = [
+  'auth/v1',
+  'rest/v1',
+  'storage/v1',
+  'functions/v1',
+  'graphql/v1',
+];
+
+const SB_PROXY_REQ_HEADERS = [
+  'apikey',
+  'authorization',
+  'content-type',
+  'accept',
+  'accept-profile',
+  'content-profile',
+  'prefer',
+  'range',
+  'x-client-info',
+  'x-supabase-api-version',
+  'if-match',
+  'if-none-match',
+  'cache-control',
+  'x-upsert',
+];
+
+const SB_PROXY_RES_HEADERS = [
+  'content-type',
+  'content-range',
+  'preference-applied',
+  'x-total-count',
+  'cache-control',
+  'etag',
+  'location',
+];
+
+function isDisallowedProxyHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase();
+  if (!h) return true;
+  if (
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h === '0.0.0.0' ||
+    h === '::1' ||
+    h === '[::1]' ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if (/^169\.254\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h)) {
+    return true;
+  }
+  const m172 = /^172\.(\d+)\./.exec(h);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
 }
 
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
+
+  // Same-origin Supabase Reverse Proxy (allows Myanmar users to access Supabase without VPN)
+  app.use('/api/sb', express.raw({ type: '*/*', limit: '10mb' }), async (req, res) => {
+    const { url } = getSupabaseConfig();
+    if (!url) {
+      return res.status(503).json({
+        ok: false,
+        error: 'Supabase proxy is not configured on the server.',
+      });
+    }
+
+    let baseUrl: URL;
+    try {
+      baseUrl = new URL(url);
+      if (
+        (baseUrl.protocol !== 'https:' && baseUrl.protocol !== 'http:') ||
+        isDisallowedProxyHost(baseUrl.hostname)
+      ) {
+        return res.status(503).json({ ok: false, error: 'Invalid Supabase target configuration.' });
+      }
+    } catch {
+      return res.status(503).json({ ok: false, error: 'Invalid Supabase target URL.' });
+    }
+
+    const reqUrl = new URL(req.originalUrl || req.url, 'http://localhost');
+    const rawSubPath = reqUrl.pathname.startsWith('/api/sb/')
+      ? reqUrl.pathname.slice('/api/sb/'.length)
+      : '';
+    const cleanedPath = rawSubPath.replace(/^\/+|\/+$/g, '');
+
+    if (
+      !cleanedPath ||
+      cleanedPath.includes('..') ||
+      cleanedPath.includes('\\') ||
+      cleanedPath.includes('@') ||
+      /^[a-zA-Z]+:\/\//.test(cleanedPath) ||
+      !SB_PROXY_ALLOWED_PREFIXES.some((p) => cleanedPath === p || cleanedPath.startsWith(`${p}/`))
+    ) {
+      return res.status(400).json({ ok: false, error: 'Invalid Supabase proxy endpoint path.' });
+    }
+
+    const basePath = baseUrl.pathname.replace(/\/+$/, '');
+    const targetUrl = new URL(baseUrl.origin);
+    targetUrl.pathname = `${basePath}/${cleanedPath}`;
+    reqUrl.searchParams.forEach((value, key) => {
+      targetUrl.searchParams.append(key, value);
+    });
+    if (targetUrl.origin !== baseUrl.origin) {
+      return res.status(400).json({ ok: false, error: 'Invalid target origin.' });
+    }
+
+    const method = req.method.toUpperCase();
+    const headers = new Headers();
+    for (const hName of SB_PROXY_REQ_HEADERS) {
+      const val = req.headers[hName];
+      if (typeof val === 'string' && val.length > 0) {
+        headers.set(hName, val);
+      } else if (Array.isArray(val) && val.length > 0) {
+        headers.set(hName, val.join(', '));
+      }
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
+    try {
+      const bodyBuf =
+        method !== 'GET' && method !== 'HEAD' && Buffer.isBuffer(req.body) && req.body.length > 0
+          ? new Uint8Array(req.body)
+          : undefined;
+      const upstream = await fetch(targetUrl.toString(), {
+        method,
+        headers,
+        body: bodyBuf,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+
+      res.status(upstream.status);
+      for (const hName of SB_PROXY_RES_HEADERS) {
+        const hVal = upstream.headers.get(hName);
+        if (hVal !== null) res.setHeader(hName, hVal);
+      }
+      if (method === 'HEAD') return res.end();
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      return res.send(buf);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Supabase proxy failed.';
+      return res.status(502).json({ ok: false, error: msg });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  });
+
+  // Same-origin Firebase Auth Proxy for self-hosted Node deployments
+  app.use(['/__/auth', '/__/firebase/init.json'], async (req, res) => {
+    const firebaseAuthOrigin = 'https://spring-reference-27cvm.firebaseapp.com';
+    const cleanPath = (req.originalUrl || req.url).replace(/^\/+/, '');
+    if (cleanPath.includes('..') || cleanPath.includes('@')) {
+      return res.status(400).send('Invalid path');
+    }
+    try {
+      const upstream = await fetch(`${firebaseAuthOrigin}/${cleanPath}`, {
+        method: req.method,
+      });
+      res.status(upstream.status);
+      const ct = upstream.headers.get('content-type');
+      if (ct) res.setHeader('Content-Type', ct);
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      return res.send(buf);
+    } catch {
+      return res.status(502).send('Auth proxy unavailable');
+    }
+  });
 
   app.use(express.json({ limit: '10mb' }));
 
@@ -93,7 +291,7 @@ async function startServer() {
   // Check configured server-side integrations and backend health without exposing secrets
   app.get('/api/integrations/status', async (req, res) => {
     const { token, chatId } = getTelegramConfig();
-    const { url, key } = getSupabaseConfig();
+    const { url, key, publicAnonKey } = getSupabaseConfig();
     const supabaseConfigured = Boolean(url && key);
     const force = req.query.force === '1' || req.query.force === 'true';
 
@@ -111,6 +309,8 @@ async function startServer() {
     res.json({
       telegramConfigured: Boolean(token && chatId),
       supabaseConfigured,
+      supabaseProxyReady: Boolean(url),
+      supabasePublicAnonKey: publicAnonKey || undefined,
       supabaseReachable,
       supabaseError,
       checkedAt,

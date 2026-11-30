@@ -852,14 +852,16 @@ export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'gu
                 }`}
               >
                 {integrations.supabaseConfigured
-                  ? `${t('configured')} (${integrations.supabaseMode === 'server' ? 'Server' : 'Web'})`
+                  ? `${t('configured')} (${
+                      integrations.supabaseMode === 'server' ? 'Proxy · No VPN' : 'Web'
+                    })`
                   : t('notConfiguredEnv')}
               </span>
             </div>
             <p className="text-xs text-titanium-600 dark:text-titanium-400 leading-relaxed">
               {lang === 'my'
-                ? 'Firebase အပြင် Supabase PostgreSQL နှင့်ပါ တွဲဖက်အသုံးပြုနိုင်ပါသည်။ Full-Stack Server တွင် SUPABASE_URL နှင့် SUPABASE_ANON_KEY (သို့) Static Web Hosting (Vercel/Netlify) တွင် VITE_SUPABASE_URL နှင့် VITE_SUPABASE_ANON_KEY ထည့်ပြီး Redeploy လုပ်ရုံဖြင့် Sync တင်/ပြန်ဆွဲနိုင်ပါသည်။'
-                : 'Mirror or restore your entire POS database with Supabase PostgreSQL. Works via /api/supabase/* server proxy (SUPABASE_URL + SUPABASE_ANON_KEY) or direct Web client on Vercel/Netlify (VITE_SUPABASE_URL + VITE_SUPABASE_ANON_KEY).'}
+                ? 'မြန်မာနိုင်ငံမှ VPN မချိတ်ဘဲ တိုက်ရိုက်အသုံးပြုနိုင်ရန် Supabase နှင့် Telegram API တောင်းဆိုမှုအားလုံးကို ဤ Domain ၏ Same-Origin Server Proxy (/api/sb နှင့် /api/telegram/send) မှတစ်ဆင့် အလိုအလျောက် ဖြတ်သန်းချိတ်ဆက်ပေးထားပါသည်။'
+                : 'All Supabase and Telegram requests route automatically through this domain’s same-origin proxy (/api/sb & /api/telegram/send) so Myanmar users can sign in and sync without a VPN.'}
             </p>
             <div className="flex flex-wrap gap-2 pt-1">
               <button

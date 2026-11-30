@@ -16,6 +16,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { usePos } from '../context/PosContext';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   formatExpiryDate,
   getExpiredDaysAgo,
@@ -298,6 +299,7 @@ export const AccessGateScreen: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          <PWAInstallButton lang={lang} variant="header-dark" />
           <button
             type="button"
             onClick={() => setLang(lang === 'my' ? 'en' : 'my')}

@@ -86,21 +86,83 @@ function isSafeBrowserSupabaseKey(key: string): boolean {
   return true;
 }
 
-function getClientSupabaseCredentials(): { url: string; anonKey: string } {
+let runtimeSupabaseAnonKey = '';
+let supabaseProxyEnabled =
+  typeof window !== 'undefined' &&
+  (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
+  import.meta.env.VITE_SUPABASE_DIRECT !== 'true';
+
+export function setSupabaseProxyMode(enabled: boolean): void {
+  const canUseOriginProxy =
+    typeof window !== 'undefined' &&
+    (window.location.protocol === 'http:' || window.location.protocol === 'https:');
+  const next = Boolean(enabled && canUseOriginProxy && import.meta.env.VITE_SUPABASE_DIRECT !== 'true');
+  if (supabaseProxyEnabled !== next) {
+    supabaseProxyEnabled = next;
+    cachedClient = null;
+    cachedSignature = '';
+  }
+}
+
+export function configureRuntimeSupabaseAnonKey(anonKey: string): boolean {
+  const cleaned = cleanCredential(anonKey);
+  if (!isSafeBrowserSupabaseKey(cleaned)) return false;
+  if (runtimeSupabaseAnonKey !== cleaned) {
+    runtimeSupabaseAnonKey = cleaned;
+    cachedClient = null;
+    cachedSignature = '';
+  }
+  return true;
+}
+
+export function isSupabaseProxyActive(): boolean {
+  return supabaseProxyEnabled;
+}
+
+function getRawSupabaseUrl(): string {
   const urlCandidates = [
     typeof __SHWEPOS_SUPABASE_URL__ === 'string' ? __SHWEPOS_SUPABASE_URL__ : '',
     import.meta.env.VITE_SUPABASE_URL,
   ].map(cleanCredential);
+  return urlCandidates.find(isValidSupabaseHttpUrl) || '';
+}
 
+function getSupabaseStorageKey(rawUrl: string): string {
+  if (rawUrl) {
+    try {
+      const hostPrefix = new URL(rawUrl).hostname.split('.')[0];
+      if (hostPrefix) return `sb-${hostPrefix}-auth-token`;
+    } catch {
+      // Fallback below
+    }
+  }
+  return 'sb-linpos-auth-token';
+}
+
+function getClientSupabaseCredentials(): { url: string; anonKey: string; storageKey: string } {
+  const rawUrl = getRawSupabaseUrl();
   const keyCandidates = [
     typeof __SHWEPOS_SUPABASE_ANON_KEY__ === 'string' ? __SHWEPOS_SUPABASE_ANON_KEY__ : '',
     import.meta.env.VITE_SUPABASE_ANON_KEY,
     import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+    runtimeSupabaseAnonKey,
   ].map(cleanCredential);
 
+  const anonKey = keyCandidates.find(isSafeBrowserSupabaseKey) || '';
+  const storageKey = getSupabaseStorageKey(rawUrl);
+
+  if (supabaseProxyEnabled && typeof window !== 'undefined' && (rawUrl || runtimeSupabaseAnonKey)) {
+    return {
+      url: `${window.location.origin}/api/sb`,
+      anonKey,
+      storageKey,
+    };
+  }
+
   return {
-    url: urlCandidates.find(isValidSupabaseHttpUrl) || '',
-    anonKey: keyCandidates.find(isSafeBrowserSupabaseKey) || '',
+    url: rawUrl,
+    anonKey,
+    storageKey,
   };
 }
 
@@ -113,9 +175,9 @@ let cachedClient: SupabaseClient | null = null;
 let cachedSignature = '';
 
 export function getClientSupabase(): SupabaseClient | null {
-  const { url, anonKey } = getClientSupabaseCredentials();
+  const { url, anonKey, storageKey } = getClientSupabaseCredentials();
   if (!url || !anonKey) return null;
-  const sig = `${url}::${anonKey.slice(0, 12)}`;
+  const sig = `${url}::${anonKey.slice(0, 12)}::${storageKey}`;
   if (!cachedClient || cachedSignature !== sig) {
     try {
       cachedClient = createClient(url, anonKey, {
@@ -123,6 +185,7 @@ export function getClientSupabase(): SupabaseClient | null {
           persistSession: true,
           autoRefreshToken: true,
           detectSessionInUrl: true,
+          storageKey,
         },
       });
       cachedSignature = sig;

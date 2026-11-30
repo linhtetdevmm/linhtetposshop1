@@ -237,7 +237,11 @@ export const ConnectionStatusBadge: React.FC<ConnectionStatusBadgeProps> = ({ on
                     : 'Not Configured'
                   : cloudHealth.supabaseReachable === true
                   ? `${lang === 'my' ? 'ချိတ်ဆက်ပြီး' : 'Connected'} (${
-                      integrations.supabaseMode === 'server' ? 'Server' : 'Web'
+                      integrations.supabaseMode === 'server'
+                        ? lang === 'my'
+                          ? 'Proxy · VPN မလို'
+                          : 'Proxy · No VPN'
+                        : 'Web'
                     })`
                   : cloudHealth.supabaseReachable === false
                   ? lang === 'my'

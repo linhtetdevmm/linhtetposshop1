@@ -1,6 +1,14 @@
 {
   "rewrites": [
     {
+      "source": "/api/sb",
+      "destination": "/api/sb-proxy"
+    },
+    {
+      "source": "/api/sb/:path*",
+      "destination": "/api/sb-proxy?__sb_path=:path*"
+    },
+    {
       "source": "/__/auth/:path*",
       "destination": "https://spring-reference-27cvm.firebaseapp.com/__/auth/:path*"
     },
@@ -9,7 +17,7 @@
       "destination": "https://spring-reference-27cvm.firebaseapp.com/__/firebase/init.json"
     },
     {
-      "source": "/((?!api/|__/|assets/).*)",
+      "source": "/((?!api/|__/|assets/|fonts/|manifest\\.webmanifest$|sw\\.js$|registerSW\\.js$|dev-sw\\.js|workbox-|icon\\.svg$|pwa-|apple-touch-icon\\.png$).*)",
       "destination": "/index.html"
     }
   ]
