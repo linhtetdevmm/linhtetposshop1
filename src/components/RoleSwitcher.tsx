@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowRightLeft,
   KeyRound,
@@ -189,57 +190,59 @@ export const RoleSwitcher: React.FC<RoleSwitcherProps> = ({ onManageStaff }) => 
         <ArrowRightLeft className="w-3 h-3 opacity-70 shrink-0" />
       </button>
 
-      {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div
-            className="fixed inset-0 bg-titanium-950/60 backdrop-blur-[1px]"
-            onClick={() => setOpen(false)}
-          />
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={t('switchRole')}
-            className="relative z-10 w-full max-w-md bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-xl shadow-xl overflow-hidden"
-          >
-            {/* Header */}
-            <div className="px-5 py-4 border-b border-titanium-200 dark:border-titanium-800 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                    activeRole === 'admin'
-                      ? 'bg-burgundy-50 text-burgundy-700 dark:bg-burgundy-950 dark:text-burgundy-300'
-                      : 'bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
-                  }`}
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
+            <div
+              className="fixed inset-0 bg-titanium-950/60 backdrop-blur-[1px]"
+              onClick={() => setOpen(false)}
+            />
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={t('switchRole')}
+              className="relative z-10 w-full max-w-md max-h-[calc(100vh-2rem)] flex flex-col bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-xl shadow-xl overflow-hidden my-auto"
+            >
+              {/* Header */}
+              <div className="px-5 py-4 border-b border-titanium-200 dark:border-titanium-800 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                      activeRole === 'admin'
+                        ? 'bg-burgundy-50 text-burgundy-700 dark:bg-burgundy-950 dark:text-burgundy-300'
+                        : 'bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                    }`}
+                  >
+                    {activeRole === 'admin' ? (
+                      <Shield className="w-5 h-5" />
+                    ) : (
+                      <UserCheck className="w-5 h-5" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-bold text-titanium-900 dark:text-titanium-50 truncate">
+                      {t('switchRole')}
+                    </h2>
+                    <p className="text-xs text-titanium-500 dark:text-titanium-400 truncate">
+                      {activeRole === 'admin'
+                        ? t('roleAdminLabel')
+                        : `${t('roleStaffLabel')} · ${activeStaff?.name || ''}`}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="p-1.5 text-titanium-400 hover:text-titanium-700 dark:hover:text-titanium-200 rounded-lg"
+                  aria-label={t('close')}
                 >
-                  {activeRole === 'admin' ? (
-                    <Shield className="w-5 h-5" />
-                  ) : (
-                    <UserCheck className="w-5 h-5" />
-                  )}
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-sm font-bold text-titanium-900 dark:text-titanium-50 truncate">
-                    {t('switchRole')}
-                  </h2>
-                  <p className="text-xs text-titanium-500 dark:text-titanium-400 truncate">
-                    {activeRole === 'admin'
-                      ? t('roleAdminLabel')
-                      : `${t('roleStaffLabel')} · ${activeStaff?.name || ''}`}
-                  </p>
-                </div>
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="p-1.5 text-titanium-400 hover:text-titanium-700 dark:hover:text-titanium-200 rounded-lg"
-                aria-label={t('close')}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            {/* Body */}
-            <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+              {/* Body */}
+              <div className="p-5 space-y-4 flex-1 overflow-y-auto">
               {activeRole === 'admin' ? (
                 <>
                   {!hasAdminPin ? (
@@ -472,8 +475,9 @@ export const RoleSwitcher: React.FC<RoleSwitcherProps> = ({ onManageStaff }) => 
               )}
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </>
   );
 };

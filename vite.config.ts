@@ -128,7 +128,8 @@ export default defineConfig(({mode}) => {
           navigateFallbackDenylist: [/^\/api\//, /^\/__\//],
         },
         devOptions: {
-          enabled: true,
+          // Custom server.ts disables Vite HMR (hmr: false, ws: false), so dev SW HMR bridge must remain disabled.
+          enabled: false,
           type: 'module',
         },
       }),

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Download, MoreVertical, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
@@ -57,11 +58,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <span>{label}</span>
       </button>
 
-      {showGuide && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-titanium-950/60 backdrop-blur-[2px] p-4"
-          onClick={() => setShowGuide(false)}
-        >
+      {showGuide &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-titanium-950/60 backdrop-blur-[2px] p-4"
+            onClick={() => setShowGuide(false)}
+          >
           <div
             className="w-full max-w-sm rounded-2xl bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 shadow-xl p-5 space-y-4 text-left"
             onClick={(e) => e.stopPropagation()}
@@ -205,8 +208,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               {lang === 'my' ? 'နားလည်ပါပြီ' : 'Got it'}
             </button>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </>
   );
 };

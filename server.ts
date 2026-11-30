@@ -1184,6 +1184,8 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    // This middleware server explicitly disables Vite HMR/WebSockets below, so signal plugins (e.g. vite-plugin-pwa) not to emit import.meta.hot.send calls.
+    process.env.DISABLE_HMR = 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },
@@ -1217,6 +1219,12 @@ async function startServer() {
       } catch (err) {
         return next(err);
       }
+    });
+
+    app.get('/@vite-plugin-pwa/pwa-entry-point-loaded', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).send('export default function registerDevSW() {}\n');
     });
 
     app.use(vite.middlewares);
