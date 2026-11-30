@@ -125,7 +125,12 @@ function buildTargetUrl(baseUrl: URL, req: VercelReq): URL | null {
   const reqUrl = new URL(req.url || '/', 'http://localhost');
 
   let rawSubPath = '';
-  const queryPath = req.query?.__sb_path ?? reqUrl.searchParams.get('__sb_path');
+  const queryPath =
+    req.query?.__sb_path ??
+    req.query?.__sb_sub ??
+    req.query?.path ??
+    reqUrl.searchParams.get('__sb_path') ??
+    reqUrl.searchParams.get('__sb_sub');
   if (Array.isArray(queryPath)) {
     rawSubPath = queryPath.join('/');
   } else if (typeof queryPath === 'string' && queryPath.trim()) {
@@ -135,8 +140,6 @@ function buildTargetUrl(baseUrl: URL, req: VercelReq): URL | null {
   } else if (reqUrl.pathname === '/api/sb') {
     rawSubPath = '';
   }
-
-  reqUrl.searchParams.delete('__sb_path');
 
   const cleanedPath = rawSubPath.replace(/^\/+|\/+$/g, '');
   if (!cleanedPath) return null;
@@ -154,10 +157,30 @@ function buildTargetUrl(baseUrl: URL, req: VercelReq): URL | null {
   );
   if (!allowed) return null;
 
+  reqUrl.searchParams.delete('__sb_path');
+  reqUrl.searchParams.delete('__sb_sub');
+  reqUrl.searchParams.delete('nxtP__sb_sub');
+
+  const pathVals = reqUrl.searchParams.getAll('path');
+  if (
+    pathVals.length > 0 &&
+    (reqUrl.pathname.startsWith('/api/sb-proxy') ||
+      pathVals.some((v) => {
+        const norm = v.replace(/^\/+|\/+$/g, '');
+        return (
+          norm === cleanedPath ||
+          ALLOWED_SUPABASE_PREFIXES.some((pfx) => norm === pfx || norm.startsWith(`${pfx}/`))
+        );
+      }))
+  ) {
+    reqUrl.searchParams.delete('path');
+  }
+
   const basePath = baseUrl.pathname.replace(/\/+$/, '');
   const target = new URL(baseUrl.origin);
   target.pathname = `${basePath}/${cleanedPath}`;
   reqUrl.searchParams.forEach((value, key) => {
+    if (key.startsWith('__sb_') || key.startsWith('nxtP')) return;
     target.searchParams.append(key, value);
   });
 

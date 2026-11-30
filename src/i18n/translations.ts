@@ -47,6 +47,11 @@ export const translations = {
     expense: 'ကုန်ကျစရိတ်',
     orders: 'အော်ဒါ',
     items: 'မျိုး',
+    dailySummary: 'နေ့စဉ် အနှစ်ချုပ် (Daily Summary)',
+    todayCashIn: 'ယနေ့ ငွေဝင် (Cash-In)',
+    todayCashOut: 'ယနေ့ ငွေထွက် (Cash-Out)',
+    todayNetProfit: 'ယနေ့ အသားတင်အမြတ်',
+    netCashFlow: 'လက်ကျန်ငွေစီးဆင်းမှု',
 
     // POS & Sales
     posCounter: 'အရောင်းကောင်တာ',
@@ -396,6 +401,11 @@ export const translations = {
     expense: 'Expenses',
     orders: 'Orders',
     items: 'items',
+    dailySummary: 'Daily Summary',
+    todayCashIn: 'Total Cash-In',
+    todayCashOut: 'Total Cash-Out',
+    todayNetProfit: 'Net Profit (Today)',
+    netCashFlow: 'Net Cash Flow',
 
     // POS & Sales
     posCounter: 'POS Counter',

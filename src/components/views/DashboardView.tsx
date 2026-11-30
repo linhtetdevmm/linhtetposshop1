@@ -8,7 +8,18 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, Plus, Receipt, Wallet, X } from 'lucide-react';
+import {
+  ArrowDownLeft,
+  ArrowRight,
+  ArrowUpRight,
+  CalendarCheck2,
+  Lock,
+  Plus,
+  Receipt,
+  TrendingUp,
+  Wallet,
+  X,
+} from 'lucide-react';
 import type { NavTab, Sale } from '../../types/pos';
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
@@ -28,6 +39,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const {
     products,
     sales,
+    purchases,
     debts,
     expenses,
     deliveries,
@@ -40,6 +52,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const canViewCostProfit = effectivePermissions.viewCostAndProfit;
   const canViewExpenses = effectivePermissions.viewExpenses || canViewCostProfit;
+  const canViewPurchases = effectivePermissions.viewPurchases || canViewCostProfit;
+  const canViewCashOut = canViewExpenses || canViewPurchases;
   const canQuickExpense = effectivePermissions.manageDebtsAndExpenses;
 
   const today = getTodayISO();
@@ -82,9 +96,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   const stats = useMemo(() => {
-    const todaySalesTotal = sales
-      .filter((s) => s.date === today)
-      .reduce((sum, s) => sum + s.total, 0);
+    const todaySalesList = sales.filter((s) => s.date === today);
+    const todaySalesTotal = todaySalesList.reduce((sum, s) => sum + s.total, 0);
+    const todayCashIn = todaySalesList.reduce(
+      (sum, s) => sum + Math.min(Number(s.paidAmount ?? s.total) || 0, Number(s.total) || 0),
+      0
+    );
+    const todayGrossProfit = todaySalesList.reduce((sum, s) => sum + s.profit, 0);
+    const todayExpensesTotal = expenses
+      .filter((e) => e.date === today)
+      .reduce((sum, e) => sum + e.amount, 0);
+    const todayPurchasesPaid = purchases
+      .filter((p) => p.date === today)
+      .reduce((sum, p) => sum + p.paidAmount, 0);
+    const todayCashOut = todayExpensesTotal + todayPurchasesPaid;
+    const todayNetProfit = todayGrossProfit - todayExpensesTotal;
+    const todayNetCashFlow = todayCashIn - todayCashOut;
 
     const monthSales = sales.filter((s) => s.date.startsWith(currentMonth));
     const monthSalesTotal = monthSales.reduce((sum, s) => sum + s.total, 0);
@@ -110,7 +137,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     ).length;
 
     return {
+      todayOrdersCount: todaySalesList.length,
       todaySalesTotal,
+      todayCashIn,
+      todayExpensesTotal,
+      todayPurchasesPaid,
+      todayCashOut,
+      todayGrossProfit,
+      todayNetProfit,
+      todayNetCashFlow,
       monthSalesTotal,
       monthExpensesTotal,
       netProfit,
@@ -119,7 +154,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       totalPayable,
       activeDeliveries,
     };
-  }, [sales, expenses, products, debts, deliveries, today, currentMonth]);
+  }, [sales, purchases, expenses, products, debts, deliveries, today, currentMonth]);
 
   const monthlyChartData = useMemo(() => {
     const map = new Map<
@@ -226,6 +261,168 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Daily Summary Card: Cash-In, Cash-Out & Net Profit for Today */}
+      <section
+        aria-label={t('dailySummary')}
+        className="bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl shadow-xs overflow-hidden"
+      >
+        <div className="px-5 py-3.5 border-b border-titanium-200/80 dark:border-titanium-800 bg-titanium-50/60 dark:bg-titanium-950/50 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-burgundy-50 dark:bg-burgundy-950/80 border border-burgundy-200/70 dark:border-burgundy-800/70 flex items-center justify-center text-burgundy-700 dark:text-burgundy-300 shrink-0">
+              <CalendarCheck2 className="w-4 h-4" />
+            </div>
+            <h2 className="text-sm font-semibold text-titanium-900 dark:text-titanium-50 truncate">
+              {t('dailySummary')}
+            </h2>
+            <span className="text-xs font-mono-num text-titanium-500 dark:text-titanium-400">
+              · {today}
+            </span>
+          </div>
+          {canViewCashOut && (
+            <div className="text-xs text-titanium-600 dark:text-titanium-400 font-mono-num">
+              {t('netCashFlow')}:{' '}
+              <span
+                className={`font-semibold ${
+                  stats.todayNetCashFlow >= 0
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-red-700 dark:text-red-400'
+                }`}
+              >
+                {stats.todayNetCashFlow > 0 ? '+' : ''}
+                {formatMMK(stats.todayNetCashFlow)}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-titanium-200/80 dark:divide-titanium-800">
+          {/* Cash-In */}
+          <div className="p-5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-titanium-500 dark:text-titanium-400">
+                {t('todayCashIn')}
+              </span>
+              <span className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <ArrowDownLeft className="w-4 h-4" />
+              </span>
+            </div>
+            <div className="text-2xl font-bold font-mono-num text-emerald-700 dark:text-emerald-400">
+              {formatMMK(stats.todayCashIn)}
+            </div>
+            <div className="text-xs text-titanium-500 dark:text-titanium-400">
+              <span className="font-mono-num">{stats.todayOrdersCount}</span> {t('orders')} ·{' '}
+              {t('todaySales')}:{' '}
+              <span className="font-mono-num font-medium text-titanium-700 dark:text-titanium-300">
+                {formatMMK(stats.todaySalesTotal)}
+              </span>
+            </div>
+          </div>
+
+          {/* Cash-Out */}
+          <div className="p-5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-titanium-500 dark:text-titanium-400">
+                {t('todayCashOut')}
+              </span>
+              <span className="w-7 h-7 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
+                <ArrowUpRight className="w-4 h-4" />
+              </span>
+            </div>
+            {canViewCashOut ? (
+              <>
+                <div className="text-2xl font-bold font-mono-num text-amber-700 dark:text-amber-400">
+                  {formatMMK(stats.todayCashOut)}
+                </div>
+                <div className="text-xs text-titanium-500 dark:text-titanium-400">
+                  {canViewExpenses && (
+                    <>
+                      {t('expensesCol')}:{' '}
+                      <span className="font-mono-num font-medium text-titanium-700 dark:text-titanium-300">
+                        {formatMMK(stats.todayExpensesTotal)}
+                      </span>
+                    </>
+                  )}
+                  {canViewExpenses && canViewPurchases && ' · '}
+                  {canViewPurchases && (
+                    <>
+                      {t('navPurchases')}:{' '}
+                      <span className="font-mono-num font-medium text-titanium-700 dark:text-titanium-300">
+                        {formatMMK(stats.todayPurchasesPaid)}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-2xl font-bold font-mono-num text-titanium-400 dark:text-titanium-600">
+                  ••••••
+                </div>
+                <div className="text-xs text-titanium-500 dark:text-titanium-400">
+                  {lang === 'my' ? 'Admin ခွင့်ပြုချက်ဖြင့်သာ ကြည့်နိုင်သည်' : 'Restricted to Admin'}
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Net Profit (Today) */}
+          <div className="p-5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-titanium-500 dark:text-titanium-400">
+                {t('todayNetProfit')}
+              </span>
+              <span
+                className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                  !canViewCostProfit
+                    ? 'bg-titanium-100 dark:bg-titanium-800 text-titanium-500 dark:text-titanium-400'
+                    : stats.todayNetProfit >= 0
+                    ? 'bg-burgundy-50 dark:bg-burgundy-950/60 text-burgundy-700 dark:text-burgundy-300'
+                    : 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-400'
+                }`}
+              >
+                {canViewCostProfit ? (
+                  <TrendingUp className="w-4 h-4" />
+                ) : (
+                  <Lock className="w-4 h-4" />
+                )}
+              </span>
+            </div>
+            {canViewCostProfit ? (
+              <>
+                <div
+                  className={`text-2xl font-bold font-mono-num ${
+                    stats.todayNetProfit >= 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-red-700 dark:text-red-400'
+                  }`}
+                >
+                  {formatMMK(stats.todayNetProfit)}
+                </div>
+                <div className="text-xs text-titanium-500 dark:text-titanium-400">
+                  {t('grossProfit')}{' '}
+                  <span className="font-mono-num font-medium text-titanium-700 dark:text-titanium-300">
+                    ({formatMMK(stats.todayGrossProfit)})
+                  </span>{' '}
+                  − {t('expensesCol')}{' '}
+                  <span className="font-mono-num font-medium text-titanium-700 dark:text-titanium-300">
+                    ({formatMMK(stats.todayExpensesTotal)})
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-2xl font-bold font-mono-num text-titanium-400 dark:text-titanium-600">
+                  ••••••
+                </div>
+                <div className="text-xs text-titanium-500 dark:text-titanium-400">
+                  {lang === 'my' ? 'Admin ခွင့်ပြုချက်ဖြင့်သာ ကြည့်နိုင်သည်' : 'Restricted to Admin'}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </section>
 
       {/* Secondary Operational Summary Row (Flat Hairline Bar) */}
       {(effectivePermissions.viewDebts ||

@@ -5,8 +5,8 @@
       "destination": "/api/sb-proxy"
     },
     {
-      "source": "/api/sb/:path*",
-      "destination": "/api/sb-proxy?__sb_path=:path*"
+      "source": "/api/sb/:__sb_sub*",
+      "destination": "/api/sb-proxy?__sb_path=:__sb_sub*"
     },
     {
       "source": "/__/auth/:path*",
