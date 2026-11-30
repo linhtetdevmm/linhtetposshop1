@@ -6,8 +6,18 @@ import { useT } from '../../i18n/translations';
 import { formatMMK, generateVoucherNo, getTodayISO } from '../../lib/format';
 
 export const DeliveryView: React.FC = () => {
-  const { deliveries, lang, createDelivery, updateDelivery, updateDeliveryStatus, deleteDelivery } = usePos();
+  const {
+    deliveries,
+    lang,
+    createDelivery,
+    updateDelivery,
+    updateDeliveryStatus,
+    deleteDelivery,
+    effectivePermissions,
+  } = usePos();
   const t = useT(lang);
+
+  const canDeleteRecords = effectivePermissions.deleteRecords;
 
   const [statusFilter, setStatusFilter] = useState<'all' | DeliveryStatus>('all');
   const [modalOpen, setModalOpen] = useState(false);
@@ -196,13 +206,15 @@ export const DeliveryView: React.FC = () => {
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          onClick={() => deleteDelivery(d.id)}
-                          className="text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
-                          aria-label={t('delete')}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canDeleteRecords && (
+                          <button
+                            onClick={() => deleteDelivery(d.id)}
+                            className="text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
+                            aria-label={t('delete')}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

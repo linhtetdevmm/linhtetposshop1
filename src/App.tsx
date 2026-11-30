@@ -18,9 +18,11 @@ import {
   ShieldCheck,
   ShoppingBag,
   ShoppingCart,
+  Store,
   Sun,
   TrendingUp,
   Truck,
+  UserCog,
   Wallet,
   X,
 } from 'lucide-react';
@@ -42,6 +44,8 @@ import { VoucherModal } from './components/VoucherModal';
 import { ConnectionStatusBadge } from './components/ConnectionStatusBadge';
 import { LowStockNotification } from './components/LowStockNotification';
 import { SubscriptionBadge } from './components/SubscriptionBadge';
+import { BranchSwitcher } from './components/BranchSwitcher';
+import { RoleSwitcher } from './components/RoleSwitcher';
 import { AccessGateScreen } from './components/AccessGateScreen';
 import { DashboardView } from './components/views/DashboardView';
 import { PosSalesView } from './components/views/PosSalesView';
@@ -53,6 +57,8 @@ import { DebtsView } from './components/views/DebtsView';
 import { ExpensesView } from './components/views/ExpensesView';
 import { DeliveryView } from './components/views/DeliveryView';
 import { ReportsView } from './components/views/ReportsView';
+import { BranchesView } from './components/views/BranchesView';
+import { StaffPermissionsView } from './components/views/StaffPermissionsView';
 import { SettingsSyncView } from './components/views/SettingsSyncView';
 import { AdminAccessView } from './components/views/AdminAccessView';
 
@@ -80,6 +86,9 @@ function PosShell() {
     loginWithGoogle,
     logout,
     toast,
+    activeRole,
+    activeStaff,
+    effectivePermissions,
   } = usePos();
   const t = useT(lang);
 
@@ -119,6 +128,7 @@ function PosShell() {
   );
 
   const handleOpenLowStockView = () => {
+    if (!effectivePermissions.viewStock) return;
     setStockLowOnlyKey((k) => k + 1);
     setActiveTab('stock');
     setMobileMenuOpen(false);
@@ -150,40 +160,58 @@ function PosShell() {
     }
   }, [accessStatus, isSubscriptionExpired]);
 
+  const allNavItems: {
+    id: NavTab;
+    label: string;
+    Icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+    permitted: boolean;
+  }[] = useMemo(
+    () => [
+      { id: 'dashboard', label: t('navDashboard'), Icon: LayoutDashboard, permitted: effectivePermissions.viewDashboard },
+      { id: 'pos', label: t('navPos'), Icon: ShoppingCart, permitted: effectivePermissions.usePos },
+      { id: 'products', label: t('navProducts'), Icon: Package, permitted: effectivePermissions.viewProducts },
+      { id: 'barcodes', label: t('navBarcodes'), Icon: ScanBarcode, permitted: effectivePermissions.useBarcodes },
+      { id: 'purchases', label: t('navPurchases'), Icon: ShoppingBag, permitted: effectivePermissions.viewPurchases },
+      { id: 'stock', label: t('navStock'), Icon: Boxes, permitted: effectivePermissions.viewStock },
+      { id: 'debts', label: t('navDebts'), Icon: Wallet, permitted: effectivePermissions.viewDebts },
+      { id: 'expenses', label: t('navExpenses'), Icon: ReceiptText, permitted: effectivePermissions.viewExpenses },
+      { id: 'delivery', label: t('navDelivery'), Icon: Truck, permitted: effectivePermissions.viewDelivery },
+      { id: 'reports', label: t('navReports'), Icon: TrendingUp, permitted: effectivePermissions.viewReports },
+      { id: 'branches', label: t('navBranches'), Icon: Store, permitted: effectivePermissions.switchBranches },
+      { id: 'staff', label: t('navStaff'), Icon: UserCog, permitted: activeRole === 'admin' },
+      {
+        id: 'settings',
+        label: isAdmin ? t('navSettings') : t('shopProfileTab'),
+        Icon: Settings,
+        permitted: activeRole === 'admin' || effectivePermissions.viewSettings,
+      },
+      {
+        id: 'admin',
+        label: lang === 'my' ? 'Admin ဝင်ခွင့်စီမံမှု' : 'Admin Access',
+        Icon: ShieldCheck,
+        permitted: isAdmin && activeRole === 'admin',
+      },
+    ],
+    [t, effectivePermissions, activeRole, isAdmin, lang]
+  );
+
+  const navItems = useMemo(() => allNavItems.filter((n) => n.permitted), [allNavItems]);
+
+  useEffect(() => {
+    if (accessStatus !== 'granted' || isSubscriptionExpired) return;
+    if (navItems.length > 0 && !navItems.some((n) => n.id === activeTab)) {
+      setActiveTab(navItems[0].id);
+    }
+  }, [accessStatus, isSubscriptionExpired, navItems, activeTab]);
+
   // Strict Access Gate: unauthorized or expired subscriptions cannot enter the POS shell
   if (accessStatus !== 'granted' || isSubscriptionExpired) {
     return <AccessGateScreen />;
   }
 
-  const navItems: {
-    id: NavTab;
-    label: string;
-    Icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
-  }[] = [
-    { id: 'dashboard', label: t('navDashboard'), Icon: LayoutDashboard },
-    { id: 'pos', label: t('navPos'), Icon: ShoppingCart },
-    { id: 'products', label: t('navProducts'), Icon: Package },
-    { id: 'barcodes', label: t('navBarcodes'), Icon: ScanBarcode },
-    { id: 'purchases', label: t('navPurchases'), Icon: ShoppingBag },
-    { id: 'stock', label: t('navStock'), Icon: Boxes },
-    { id: 'debts', label: t('navDebts'), Icon: Wallet },
-    { id: 'expenses', label: t('navExpenses'), Icon: ReceiptText },
-    { id: 'delivery', label: t('navDelivery'), Icon: Truck },
-    { id: 'reports', label: t('navReports'), Icon: TrendingUp },
-    { id: 'settings', label: isAdmin ? t('navSettings') : t('shopProfileTab'), Icon: Settings },
-    ...(isAdmin
-      ? [
-          {
-            id: 'admin' as NavTab,
-            label: lang === 'my' ? 'Admin ဝင်ခွင့်စီမံမှု' : 'Admin Access',
-            Icon: ShieldCheck,
-          },
-        ]
-      : []),
-  ];
-
   const currentNav = navItems.find((n) => n.id === activeTab) || navItems[0];
   const remainingDays = subscriptionDaysRemaining;
+  const canOpenSettings = activeRole === 'admin' || effectivePermissions.viewSettings;
 
   const handleSelectNav = (id: NavTab) => {
     setActiveTab(id);
@@ -216,7 +244,9 @@ function PosShell() {
                     : 'text-burgundy-200/90 dark:text-titanium-400'
                 }`}
               >
-                {isAdmin
+                {activeRole === 'staff'
+                  ? `${t('roleStaffLabel')}: ${activeStaff?.name || ''} · MMK`
+                  : isAdmin
                   ? 'Super Admin · MMK'
                   : remainingDays !== null && subscriptionExpiry
                   ? `${formatRemainingDetailed(subscriptionExpiry, lang, Date.now(), true)} · ${formatExpiryDate(subscriptionExpiry)}`
@@ -475,7 +505,7 @@ function PosShell() {
               })}
             </nav>
             <div className="p-3 border-t border-white/12 dark:border-titanium-800 space-y-2">
-              {!isAdmin && subscriptionExpiry !== null && (
+              {!isAdmin && canOpenSettings && subscriptionExpiry !== null && (
                 <button
                   type="button"
                   onClick={() => {
@@ -546,47 +576,57 @@ function PosShell() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="hidden sm:inline font-semibold text-burgundy-800 dark:text-burgundy-300 truncate max-w-[180px]">
-                {shop.shopName}
-              </span>
-              <span className="hidden sm:inline text-titanium-300 dark:text-titanium-700">/</span>
-              <h1 className="font-semibold text-titanium-900 dark:text-titanium-50 truncate">
-                {currentNav.label}
-              </h1>
+              <BranchSwitcher onOpenBranches={() => setActiveTab('branches')} />
+              {currentNav && (
+                <>
+                  <span className="hidden md:inline text-titanium-300 dark:text-titanium-700">/</span>
+                  <h1 className="hidden md:block font-semibold text-titanium-900 dark:text-titanium-50 truncate">
+                    {currentNav.label}
+                  </h1>
+                </>
+              )}
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <SubscriptionBadge
-              onOpenSettings={() => {
-                setSettingsTab('profile');
-                setActiveTab('settings');
-              }}
-            />
-            <LowStockNotification
-              lowStockProducts={lowStockProducts}
-              customThreshold={customStockThreshold}
-              onChangeThreshold={handleChangeStockThreshold}
-              onOpenStock={handleOpenLowStockView}
-            />
+            <RoleSwitcher onManageStaff={() => setActiveTab('staff')} />
+            {canOpenSettings && (
+              <SubscriptionBadge
+                onOpenSettings={() => {
+                  setSettingsTab('profile');
+                  setActiveTab('settings');
+                }}
+              />
+            )}
+            {effectivePermissions.viewStock && (
+              <LowStockNotification
+                lowStockProducts={lowStockProducts}
+                customThreshold={customStockThreshold}
+                onChangeThreshold={handleChangeStockThreshold}
+                onOpenStock={handleOpenLowStockView}
+              />
+            )}
             <ConnectionStatusBadge
               onOpenSettings={() => {
+                if (!canOpenSettings) return;
                 setSettingsTab(isAdmin ? 'cloud' : 'profile');
                 setActiveTab('settings');
               }}
             />
-            <button
-              onClick={() => setActiveTab('pos')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 shadow-xs shadow-burgundy-900/20 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              {t('quickSale')}
-            </button>
+            {effectivePermissions.usePos && (
+              <button
+                onClick={() => setActiveTab('pos')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 shadow-xs shadow-burgundy-900/20 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                {t('quickSale')}
+              </button>
+            )}
           </div>
         </header>
 
         {/* Admin Remote Shop Management Banner */}
-        {isAdmin && adminTargetShopId && (
+        {isAdmin && activeRole === 'admin' && adminTargetShopId && (
           <div className="bg-burgundy-800 dark:bg-burgundy-900 text-white px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 min-w-0">
               <Shield className="w-4 h-4 shrink-0" />
@@ -611,31 +651,50 @@ function PosShell() {
 
         {/* Active View Viewport */}
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
-          {activeTab === 'dashboard' && (
-            <DashboardView
-              onNavigate={setActiveTab}
-              onOpenVoucher={(sale) => setVoucherSale(sale)}
-            />
+          {navItems.length === 0 ? (
+            <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-8 text-center space-y-2">
+              <Shield className="w-8 h-8 text-burgundy-700 dark:text-burgundy-300 mx-auto" />
+              <p className="text-sm font-semibold text-titanium-900 dark:text-titanium-100">
+                {t('permissionDeniedToast')}
+              </p>
+            </div>
+          ) : (
+            <>
+              {activeTab === 'dashboard' && effectivePermissions.viewDashboard && (
+                <DashboardView
+                  onNavigate={setActiveTab}
+                  onOpenVoucher={(sale) => setVoucherSale(sale)}
+                />
+              )}
+              {activeTab === 'pos' && effectivePermissions.usePos && (
+                <PosSalesView onOpenVoucher={(sale) => setVoucherSale(sale)} />
+              )}
+              {activeTab === 'products' && effectivePermissions.viewProducts && <ProductsView />}
+              {activeTab === 'barcodes' && effectivePermissions.useBarcodes && <BarcodesView />}
+              {activeTab === 'purchases' && effectivePermissions.viewPurchases && <PurchasesView />}
+              {activeTab === 'stock' && effectivePermissions.viewStock && (
+                <StockView
+                  customThreshold={customStockThreshold}
+                  onChangeThreshold={handleChangeStockThreshold}
+                  initialLowOnlyKey={stockLowOnlyKey}
+                />
+              )}
+              {activeTab === 'debts' && effectivePermissions.viewDebts && <DebtsView />}
+              {activeTab === 'expenses' && effectivePermissions.viewExpenses && <ExpensesView />}
+              {activeTab === 'delivery' && effectivePermissions.viewDelivery && <DeliveryView />}
+              {activeTab === 'reports' && effectivePermissions.viewReports && <ReportsView />}
+              {activeTab === 'branches' && effectivePermissions.switchBranches && (
+                <BranchesView onNavigate={setActiveTab} />
+              )}
+              {activeTab === 'staff' && activeRole === 'admin' && <StaffPermissionsView />}
+              {activeTab === 'settings' && canOpenSettings && (
+                <SettingsSyncView initialTab={settingsTab} />
+              )}
+              {activeTab === 'admin' && isAdmin && activeRole === 'admin' && (
+                <AdminAccessView onNavigate={setActiveTab} />
+              )}
+            </>
           )}
-          {activeTab === 'pos' && (
-            <PosSalesView onOpenVoucher={(sale) => setVoucherSale(sale)} />
-          )}
-          {activeTab === 'products' && <ProductsView />}
-          {activeTab === 'barcodes' && <BarcodesView />}
-          {activeTab === 'purchases' && <PurchasesView />}
-          {activeTab === 'stock' && (
-            <StockView
-              customThreshold={customStockThreshold}
-              onChangeThreshold={handleChangeStockThreshold}
-              initialLowOnlyKey={stockLowOnlyKey}
-            />
-          )}
-          {activeTab === 'debts' && <DebtsView />}
-          {activeTab === 'expenses' && <ExpensesView />}
-          {activeTab === 'delivery' && <DeliveryView />}
-          {activeTab === 'reports' && <ReportsView />}
-          {activeTab === 'settings' && <SettingsSyncView initialTab={settingsTab} />}
-          {activeTab === 'admin' && isAdmin && <AdminAccessView onNavigate={setActiveTab} />}
         </main>
       </div>
 

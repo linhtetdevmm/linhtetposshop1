@@ -12,8 +12,13 @@ import { sanitizeProductImageUrl } from '../../lib/imageUtils';
 import { ProductImagePicker } from '../ProductImagePicker';
 
 export const ProductsView: React.FC = () => {
-  const { products, shop, lang, saveProduct, deleteProduct } = usePos();
+  const { products, shop, lang, saveProduct, deleteProduct, effectivePermissions } = usePos();
   const t = useT(lang);
+
+  const canViewCostProfit = effectivePermissions.viewCostAndProfit;
+  const canManageProducts = effectivePermissions.manageProducts;
+  const canDeleteProducts = effectivePermissions.deleteProducts;
+  const showActionsCol = canManageProducts || canDeleteProducts;
 
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -39,10 +44,10 @@ export const ProductsView: React.FC = () => {
     setName('');
     setCategory('');
     setUnit('pcs');
-    setCostPrice('10000');
-    const defMargin = shop.defaultMarginPercent || 25;
+    setCostPrice(canViewCostProfit ? '10000' : '0');
+    const defMargin = canViewCostProfit ? shop.defaultMarginPercent || 25 : 0;
     setMarginPercent(String(defMargin));
-    setSellPrice(String(calculateSellPrice(10000, defMargin)));
+    setSellPrice(canViewCostProfit ? String(calculateSellPrice(10000, defMargin)) : '0');
     setStock('10');
     setMinStock('5');
     setImageUrl('');
@@ -132,13 +137,15 @@ export const ProductsView: React.FC = () => {
             className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-lg focus:outline-none focus:border-burgundy-600"
           />
         </div>
-        <button
-          onClick={openAdd}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          {t('addProduct')}
-        </button>
+        {canManageProducts && (
+          <button
+            onClick={openAdd}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            {t('addProduct')}
+          </button>
+        )}
       </div>
 
       <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl overflow-hidden">
@@ -149,11 +156,17 @@ export const ProductsView: React.FC = () => {
                 <th className="px-5 py-3 font-medium">{t('sku')}</th>
                 <th className="px-4 py-3 font-medium">{t('productName')}</th>
                 <th className="px-4 py-3 font-medium">{t('category')}</th>
-                <th className="px-4 py-3 font-medium text-right">{t('costPrice')}</th>
-                <th className="px-4 py-3 font-medium text-right">{t('marginPercent')}</th>
+                {canViewCostProfit && (
+                  <>
+                    <th className="px-4 py-3 font-medium text-right">{t('costPrice')}</th>
+                    <th className="px-4 py-3 font-medium text-right">{t('marginPercent')}</th>
+                  </>
+                )}
                 <th className="px-4 py-3 font-medium text-right">{t('sellPrice')}</th>
                 <th className="px-4 py-3 font-medium text-right">{t('stock')}</th>
-                <th className="px-5 py-3 font-medium text-right">{t('actions')}</th>
+                {showActionsCol && (
+                  <th className="px-5 py-3 font-medium text-right">{t('actions')}</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-titanium-100 dark:divide-titanium-800">
@@ -188,19 +201,25 @@ export const ProductsView: React.FC = () => {
                     <td className="px-4 py-3 text-xs text-titanium-600 dark:text-titanium-400">
                       {p.category} · {p.unit}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono-num text-titanium-700 dark:text-titanium-300 whitespace-nowrap">
-                      {formatMMK(p.costPrice)}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono-num text-burgundy-700 dark:text-burgundy-300 whitespace-nowrap">
-                      +{p.marginPercent}%
-                    </td>
+                    {canViewCostProfit && (
+                      <>
+                        <td className="px-4 py-3 text-right font-mono-num text-titanium-700 dark:text-titanium-300 whitespace-nowrap">
+                          {formatMMK(p.costPrice)}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono-num text-burgundy-700 dark:text-burgundy-300 whitespace-nowrap">
+                          +{p.marginPercent}%
+                        </td>
+                      </>
+                    )}
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="font-mono-num font-semibold text-titanium-900 dark:text-titanium-50">
                         {formatMMK(p.sellPrice)}
                       </div>
-                      <div className="text-[11px] font-mono-num text-emerald-700 dark:text-emerald-400">
-                        +{formatMMK(profitUnit)}
-                      </div>
+                      {canViewCostProfit && (
+                        <div className="text-[11px] font-mono-num text-emerald-700 dark:text-emerald-400">
+                          +{formatMMK(profitUnit)}
+                        </div>
+                      )}
                     </td>
                     <td
                       className={`px-4 py-3 text-right font-mono-num font-semibold whitespace-nowrap ${
@@ -213,22 +232,30 @@ export const ProductsView: React.FC = () => {
                     >
                       {p.stock}
                     </td>
-                    <td className="px-5 py-3 text-right whitespace-nowrap">
-                      <button
-                        onClick={() => openEdit(p)}
-                        className="inline-flex items-center text-titanium-500 hover:text-burgundy-700 dark:hover:text-burgundy-300 mr-3"
-                        aria-label={t('edit')}
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => deleteProduct(p.id)}
-                        className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
-                        aria-label={t('delete')}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </td>
+                    {showActionsCol && (
+                      <td className="px-5 py-3 text-right whitespace-nowrap">
+                        {canManageProducts && (
+                          <button
+                            onClick={() => openEdit(p)}
+                            className={`inline-flex items-center text-titanium-500 hover:text-burgundy-700 dark:hover:text-burgundy-300 ${
+                              canDeleteProducts ? 'mr-3' : ''
+                            }`}
+                            aria-label={t('edit')}
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                        )}
+                        {canDeleteProducts && (
+                          <button
+                            onClick={() => deleteProduct(p.id)}
+                            className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
+                            aria-label={t('delete')}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 );
               })}
@@ -306,67 +333,83 @@ export const ProductsView: React.FC = () => {
               </div>
 
               {/* MMK Cost + Profit Margin % Bidirectional Calculator */}
-              <div className="bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-800 rounded-lg p-3.5 space-y-3">
-                <p className="text-xs text-titanium-500 dark:text-titanium-400">
-                  {t('pricingHelper')}
-                </p>
-                <div className="grid grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-titanium-700 dark:text-titanium-300 mb-1">
-                      {t('costPrice')}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      required
-                      value={costPrice}
-                      onChange={(e) => handleCostChange(e.target.value)}
-                      className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-                    />
+              {canViewCostProfit ? (
+                <div className="bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-800 rounded-lg p-3.5 space-y-3">
+                  <p className="text-xs text-titanium-500 dark:text-titanium-400">
+                    {t('pricingHelper')}
+                  </p>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-titanium-700 dark:text-titanium-300 mb-1">
+                        {t('costPrice')}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        required
+                        value={costPrice}
+                        onChange={(e) => handleCostChange(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-burgundy-700 dark:text-burgundy-300 mb-1">
+                        {t('marginPercent')}
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        inputMode="decimal"
+                        min={0}
+                        required
+                        value={marginPercent}
+                        onChange={(e) => handleMarginChange(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-burgundy-600/60 dark:border-burgundy-500/60 rounded-lg focus:outline-none focus:border-burgundy-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-titanium-700 dark:text-titanium-300 mb-1">
+                        {t('sellPrice')}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        required
+                        value={sellPrice}
+                        onChange={(e) => handleSellPriceChange(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono-num font-semibold bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-burgundy-700 dark:text-burgundy-300 mb-1">
-                      {t('marginPercent')}
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      inputMode="decimal"
-                      min={0}
-                      required
-                      value={marginPercent}
-                      onChange={(e) => handleMarginChange(e.target.value)}
-                      className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-burgundy-600/60 dark:border-burgundy-500/60 rounded-lg focus:outline-none focus:border-burgundy-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-titanium-700 dark:text-titanium-300 mb-1">
-                      {t('sellPrice')}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      required
-                      value={sellPrice}
-                      onChange={(e) => handleSellPriceChange(e.target.value)}
-                      className="w-full px-3 py-2 text-sm font-mono-num font-semibold bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-                    />
+                  <div className="flex items-center justify-between text-xs pt-1">
+                    <span className="text-titanium-500 dark:text-titanium-400">{t('profitPerUnit')}:</span>
+                    <span
+                      className={`font-mono-num font-semibold ${
+                        previewProfit >= 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-700 dark:text-red-400'
+                      }`}
+                    >
+                      {previewProfit >= 0 ? '+' : ''}
+                      {formatMMK(previewProfit)}
+                    </span>
                   </div>
                 </div>
-                <div className="flex items-center justify-between text-xs pt-1">
-                  <span className="text-titanium-500 dark:text-titanium-400">{t('profitPerUnit')}:</span>
-                  <span
-                    className={`font-mono-num font-semibold ${
-                      previewProfit >= 0
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-red-700 dark:text-red-400'
-                    }`}
-                  >
-                    {previewProfit >= 0 ? '+' : ''}
-                    {formatMMK(previewProfit)}
-                  </span>
+              ) : (
+                <div>
+                  <label className="block text-xs font-medium text-titanium-700 dark:text-titanium-300 mb-1">
+                    {t('sellPrice')}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={sellPrice}
+                    onChange={(e) => handleSellPriceChange(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono-num font-semibold bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                  />
                 </div>
-              </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

@@ -14,6 +14,7 @@
         "currency": { "type": "string", "enum": ["MMK"] },
         "defaultMarginPercent": { "type": "number" },
         "telegramEnabled": { "type": "boolean" },
+        "adminPinHash": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -160,6 +161,22 @@
       },
       "required": ["ownerId", "voucherNo", "date", "customerName", "address", "courierName", "deliveryFee", "codAmount", "status", "createdAt", "updatedAt"]
     },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Shop staff profile with role position, optional PIN hash, active status, and customizable granular permissions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "position": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "pinHash": { "type": "string", "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "permissions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "position", "active", "permissions", "createdAt", "updatedAt"]
+    },
     "AccessPass": {
       "title": "AccessPass",
       "description": "Admin-issued random access pass with server-enforced expiry timestamp, status, device limits, and Gmail account binding.",
@@ -213,7 +230,7 @@
     },
     "/shops/{shopId}": {
       "schema": { "$ref": "#/entities/ShopSettings" },
-      "description": "Root shop profile and settings document keyed by owner UID."
+      "description": "Root shop or branch profile and settings document keyed by owner UID or {ownerUid}__br_{branchId}."
     },
     "/shops/{shopId}/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
@@ -242,6 +259,10 @@
     "/shops/{shopId}/deliveries/{deliveryId}": {
       "schema": { "$ref": "#/entities/Delivery" },
       "description": "Delivery orders and COD tracking belonging to a shop."
+    },
+    "/shops/{shopId}/staff/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffMember" },
+      "description": "Shop staff accounts and granular permission rules belonging to a shop."
     }
   }
 }

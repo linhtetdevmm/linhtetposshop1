@@ -566,7 +566,7 @@ async function startServer() {
       });
     }
 
-    const { ownerId, shop, products, sales, purchases, stockLogs, debts, expenses, deliveries } =
+    const { action, ownerId, shop, products, sales, purchases, stockLogs, debts, expenses, deliveries } =
       req.body || {};
 
     if (!ownerId || typeof ownerId !== 'string') {
@@ -590,8 +590,27 @@ async function startServer() {
       }
       const isAdminCaller =
         (caller.email || '').trim().toLowerCase() === 'loveking20178@gmail.com';
-      if (caller.id !== ownerId && !isAdminCaller) {
+      const isOwnerShop = ownerId === caller.id || ownerId.startsWith(`${caller.id}__br_`);
+      if (!isOwnerShop && !isAdminCaller) {
         return res.status(403).json({ ok: false, error: 'Access denied for this shop.' });
+      }
+
+      if (action === 'delete_branch') {
+        if (!ownerId.includes('__br_')) {
+          return res.status(400).json({ ok: false, error: 'Main shop cannot be deleted.' });
+        }
+        await Promise.all([
+          supabase.from('pos_products').delete().eq('owner_id', ownerId),
+          supabase.from('pos_sales').delete().eq('owner_id', ownerId),
+          supabase.from('pos_purchases').delete().eq('owner_id', ownerId),
+          supabase.from('pos_stock_logs').delete().eq('owner_id', ownerId),
+          supabase.from('pos_debts').delete().eq('owner_id', ownerId),
+          supabase.from('pos_expenses').delete().eq('owner_id', ownerId),
+          supabase.from('pos_deliveries').delete().eq('owner_id', ownerId),
+        ]);
+        const { error: delShopErr } = await supabase.from('pos_shops').delete().eq('owner_id', ownerId);
+        if (delShopErr) throw new Error(`pos_shops: ${delShopErr.message}`);
+        return res.json({ ok: true });
       }
 
       if (shop) {
@@ -783,7 +802,7 @@ async function startServer() {
       });
     }
 
-    const { ownerId } = req.body as { ownerId?: string };
+    const { action, ownerId } = req.body as { action?: string; ownerId?: string };
     if (!ownerId) {
       return res.status(400).json({ ok: false, error: 'ownerId is required.' });
     }
@@ -805,9 +824,35 @@ async function startServer() {
       }
       const isAdminCaller =
         (caller.email || '').trim().toLowerCase() === 'loveking20178@gmail.com';
-      if (caller.id !== ownerId && !isAdminCaller) {
+      const isOwnerShop = ownerId === caller.id || ownerId.startsWith(`${caller.id}__br_`);
+      if (!isOwnerShop && !isAdminCaller) {
         return res.status(403).json({ ok: false, error: 'Access denied for this shop.' });
       }
+
+      if (action === 'list_branches') {
+        const baseUid = ownerId.includes('__br_') ? ownerId.split('__br_')[0] : ownerId;
+        const safeUid = baseUid.replace(/[^a-zA-Z0-9_-]/g, '');
+        const { data: rows, error: brErr } = await supabase
+          .from('pos_shops')
+          .select('*')
+          .or(`owner_id.eq.${safeUid},owner_id.like.${safeUid}__br_%`)
+          .order('updated_at', { ascending: false });
+        if (brErr) throw new Error(brErr.message);
+        return res.json({
+          ok: true,
+          branches: (rows || []).map((r) => ({
+            shopId: String(r.owner_id),
+            ownerId: baseUid,
+            shopName: String(r.shop_name || 'Lin Pos System Shop'),
+            shopSubtitle: String(r.shop_subtitle || ''),
+            phone: String(r.phone || ''),
+            address: String(r.address || ''),
+            defaultMarginPercent: Number(r.default_margin_percent ?? 20),
+            isMain: String(r.owner_id) === baseUid,
+          })),
+        });
+      }
+
       const [shopRes, prodRes, salesRes, purchRes, logsRes, debtsRes, expRes, delivRes] =
         await Promise.all([
           supabase.from('pos_shops').select('*').eq('owner_id', ownerId).maybeSingle(),

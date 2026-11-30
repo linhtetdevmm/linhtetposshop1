@@ -26,8 +26,21 @@ interface PosSalesViewProps {
 }
 
 export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => {
-  const { products, sales, lang, createSale, updateSale, deleteSale, showToast } = usePos();
+  const {
+    products,
+    sales,
+    lang,
+    createSale,
+    updateSale,
+    deleteSale,
+    showToast,
+    effectivePermissions,
+  } = usePos();
   const t = useT(lang);
+
+  const canGiveDiscounts = effectivePermissions.giveDiscounts;
+  const canViewCostProfit = effectivePermissions.viewCostAndProfit;
+  const canEditOrDeleteSales = effectivePermissions.editOrDeleteSales;
 
   const [subTab, setSubTab] = useState<'counter' | 'history'>('counter');
   const [mobilePane, setMobilePane] = useState<'catalog' | 'cart'>('catalog');
@@ -127,7 +140,11 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
     () => editItems.reduce((sum, i) => sum + i.lineTotal, 0),
     [editItems]
   );
-  const editDiscountNum = Math.min(editSubtotal, Math.max(0, Number(editDiscount) || 0));
+  const editDiscountNum = canGiveDiscounts
+    ? Math.min(editSubtotal, Math.max(0, Number(editDiscount) || 0))
+    : editingSale
+    ? Math.min(editSubtotal, editingSale.discount)
+    : 0;
   const editTotal = Math.max(0, editSubtotal - editDiscountNum);
   const editTotalCost = useMemo(
     () => editItems.reduce((sum, i) => sum + i.costPrice * i.qty, 0),
@@ -242,7 +259,9 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
     () => cart.reduce((sum, item) => sum + item.lineTotal, 0),
     [cart]
   );
-  const discountNum = Math.min(subtotal, Math.max(0, Number(discount) || 0));
+  const discountNum = canGiveDiscounts
+    ? Math.min(subtotal, Math.max(0, Number(discount) || 0))
+    : 0;
   const grandTotal = Math.max(0, subtotal - discountNum);
   const halfTotal = Math.round(grandTotal / 2);
   const effectivePaid =
@@ -308,6 +327,11 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
       setDeliveryAddress('');
       setMobilePane('catalog');
       onOpenVoucher(created);
+    } catch (err) {
+      if ((err as Error)?.message === 'PERMISSION_DENIED') {
+        return;
+      }
+      throw err;
     } finally {
       setSubmitting(false);
     }
@@ -722,19 +746,21 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                 </div>
 
                 {/* Discount & Paid Input */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
-                      {t('discount')}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={discount}
-                      onChange={(e) => setDiscount(e.target.value)}
-                      className="w-full px-3 py-1.5 text-sm font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-                    />
-                  </div>
+                <div className={`grid ${canGiveDiscounts ? 'grid-cols-2' : 'grid-cols-1'} gap-3`}>
+                  {canGiveDiscounts && (
+                    <div>
+                      <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
+                        {t('discount')}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={discount}
+                        onChange={(e) => setDiscount(e.target.value)}
+                        className="w-full px-3 py-1.5 text-sm font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                      />
+                    </div>
+                  )}
                   <div>
                     <div className="flex items-center justify-between gap-1 mb-1">
                       <label className="block text-xs text-titanium-500 dark:text-titanium-400 truncate">
@@ -944,7 +970,9 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                   <th className="px-4 py-3 font-medium">{t('customerName')}</th>
                   <th className="px-4 py-3 font-medium">{t('paymentMethod')}</th>
                   <th className="px-4 py-3 font-medium text-right">{t('grandTotal')}</th>
-                  <th className="px-4 py-3 font-medium text-right">{t('profit')}</th>
+                  {canViewCostProfit && (
+                    <th className="px-4 py-3 font-medium text-right">{t('profit')}</th>
+                  )}
                   <th className="px-5 py-3 font-medium text-right">{t('actions')}</th>
                 </tr>
               </thead>
@@ -971,32 +999,40 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                     <td className="px-4 py-3 text-right font-mono-num font-semibold text-titanium-900 dark:text-titanium-50">
                       {formatMMK(sale.total)}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono-num text-emerald-700 dark:text-emerald-400">
-                      +{formatMMK(sale.profit)}
-                    </td>
+                    {canViewCostProfit && (
+                      <td className="px-4 py-3 text-right font-mono-num text-emerald-700 dark:text-emerald-400">
+                        +{formatMMK(sale.profit)}
+                      </td>
+                    )}
                     <td className="px-5 py-3 text-right whitespace-nowrap">
                       <button
                         onClick={() => onOpenVoucher(sale)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline mr-3"
+                        className={`inline-flex items-center gap-1 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline ${
+                          canEditOrDeleteSales ? 'mr-3' : ''
+                        }`}
                       >
                         <Receipt className="w-3.5 h-3.5" />
                         {t('voucher')}
                       </button>
-                      <button
-                        onClick={() => openEditSale(sale)}
-                        className="inline-flex items-center text-titanium-400 hover:text-burgundy-700 dark:hover:text-burgundy-300 transition-colors mr-2.5"
-                        aria-label={t('edit')}
-                        title={t('edit')}
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => deleteSale(sale.id)}
-                        className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-                        aria-label={t('delete')}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      {canEditOrDeleteSales && (
+                        <>
+                          <button
+                            onClick={() => openEditSale(sale)}
+                            className="inline-flex items-center text-titanium-400 hover:text-burgundy-700 dark:hover:text-burgundy-300 transition-colors mr-2.5"
+                            aria-label={t('edit')}
+                            title={t('edit')}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => deleteSale(sale.id)}
+                            className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                            aria-label={t('delete')}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -1146,7 +1182,7 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className={`grid grid-cols-1 ${canGiveDiscounts ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3`}>
                 <div>
                   <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">{t('paymentMethod')}</label>
                   <select
@@ -1160,16 +1196,18 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                     <option value="credit">{t('credit')}</option>
                   </select>
                 </div>
-                <div>
-                  <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">{t('discount')}</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={editDiscount}
-                    onChange={(e) => setEditDiscount(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-                  />
-                </div>
+                {canGiveDiscounts && (
+                  <div>
+                    <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">{t('discount')}</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={editDiscount}
+                      onChange={(e) => setEditDiscount(e.target.value)}
+                      className="w-full px-3 py-2 text-sm font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                    />
+                  </div>
+                )}
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label className="block text-xs text-titanium-500 dark:text-titanium-400">{t('paidAmount')}</label>
@@ -1225,12 +1263,14 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                     {formatMMK(editTotal)}
                   </span>
                 </div>
-                <div>
-                  <span className="text-titanium-500 dark:text-titanium-400">{t('profit')}: </span>
-                  <span className="font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
-                    {editProfit >= 0 ? '+' : ''}{formatMMK(editProfit)}
-                  </span>
-                </div>
+                {canViewCostProfit && (
+                  <div>
+                    <span className="text-titanium-500 dark:text-titanium-400">{t('profit')}: </span>
+                    <span className="font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
+                      {editProfit >= 0 ? '+' : ''}{formatMMK(editProfit)}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 

@@ -15,10 +15,12 @@ CREATE TABLE IF NOT EXISTS pos_shops (
   telegram_enabled BOOLEAN DEFAULT FALSE,
   telegram_bot_token TEXT DEFAULT '',
   telegram_chat_id TEXT DEFAULT '',
+  admin_pin_hash TEXT DEFAULT '',
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 ALTER TABLE pos_shops ADD COLUMN IF NOT EXISTS telegram_bot_token TEXT DEFAULT '';
 ALTER TABLE pos_shops ADD COLUMN IF NOT EXISTS telegram_chat_id TEXT DEFAULT '';
+ALTER TABLE pos_shops ADD COLUMN IF NOT EXISTS admin_pin_hash TEXT DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS pos_products (
   id TEXT PRIMARY KEY,
@@ -128,6 +130,17 @@ CREATE TABLE IF NOT EXISTS pos_deliveries (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS pos_staff (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  position TEXT NOT NULL,
+  pin_hash TEXT DEFAULT '',
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  permissions JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 -- 2. Admin Random Access Passes & User Subscription Licenses
 CREATE TABLE IF NOT EXISTS pos_access_passes (
   code TEXT PRIMARY KEY,
@@ -160,7 +173,7 @@ CREATE TABLE IF NOT EXISTS pos_user_licenses (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Indexes for fast per-shop queries
+CREATE INDEX IF NOT EXISTS idx_pos_shops_owner_pattern ON pos_shops (owner_id text_pattern_ops);
 CREATE INDEX IF NOT EXISTS idx_pos_products_owner ON pos_products(owner_id);
 CREATE INDEX IF NOT EXISTS idx_pos_sales_owner ON pos_sales(owner_id);
 CREATE INDEX IF NOT EXISTS idx_pos_purchases_owner ON pos_purchases(owner_id);
@@ -168,6 +181,7 @@ CREATE INDEX IF NOT EXISTS idx_pos_stock_logs_owner ON pos_stock_logs(owner_id);
 CREATE INDEX IF NOT EXISTS idx_pos_debts_owner ON pos_debts(owner_id);
 CREATE INDEX IF NOT EXISTS idx_pos_expenses_owner ON pos_expenses(owner_id);
 CREATE INDEX IF NOT EXISTS idx_pos_deliveries_owner ON pos_deliveries(owner_id);
+CREATE INDEX IF NOT EXISTS idx_pos_staff_owner ON pos_staff(owner_id);
 CREATE INDEX IF NOT EXISTS idx_pos_access_passes_assigned ON pos_access_passes(assigned_uid);
 
 -- 3. Server-Side Security Helper Functions
@@ -179,6 +193,17 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
   SELECT lower(coalesce(auth.jwt() ->> 'email', '')) = 'loveking20178@gmail.com';
+$$;
+
+CREATE OR REPLACE FUNCTION public.owns_shwepos_shop(p_shop_id TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT coalesce(p_shop_id, '') = auth.uid()::text
+    OR coalesce(p_shop_id, '') LIKE (auth.uid()::text || '__br_%');
 $$;
 
 CREATE OR REPLACE FUNCTION public.has_active_shwepos_license()
@@ -289,6 +314,7 @@ $$;
 
 GRANT EXECUTE ON FUNCTION public.redeem_shwepos_pass(TEXT, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.is_shwepos_admin() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.owns_shwepos_shop(TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.has_active_shwepos_license() TO authenticated;
 
 -- 5. Row Level Security (Strict Per-User Isolation + Admin Full Control)
@@ -300,13 +326,14 @@ ALTER TABLE pos_stock_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pos_debts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pos_expenses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pos_deliveries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pos_staff ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pos_access_passes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pos_user_licenses ENABLE ROW LEVEL SECURITY;
 
 -- Revoke broad anon write privileges; allow anon read probe (returns 0 rows under RLS) for health check
-REVOKE ALL ON TABLE pos_shops, pos_products, pos_sales, pos_purchases, pos_stock_logs, pos_debts, pos_expenses, pos_deliveries, pos_access_passes, pos_user_licenses FROM anon;
+REVOKE ALL ON TABLE pos_shops, pos_products, pos_sales, pos_purchases, pos_stock_logs, pos_debts, pos_expenses, pos_deliveries, pos_staff, pos_access_passes, pos_user_licenses FROM anon;
 GRANT SELECT ON TABLE pos_shops TO anon;
-GRANT ALL ON TABLE pos_shops, pos_products, pos_sales, pos_purchases, pos_stock_logs, pos_debts, pos_expenses, pos_deliveries, pos_access_passes, pos_user_licenses TO authenticated;
+GRANT ALL ON TABLE pos_shops, pos_products, pos_sales, pos_purchases, pos_stock_logs, pos_debts, pos_expenses, pos_deliveries, pos_staff, pos_access_passes, pos_user_licenses TO authenticated;
 
 -- Drop legacy wide-open policies if present
 DROP POLICY IF EXISTS "allow_owner_sync_shops" ON pos_shops;
@@ -326,51 +353,57 @@ DROP POLICY IF EXISTS "shwepos_owner_or_admin_stock_logs" ON pos_stock_logs;
 DROP POLICY IF EXISTS "shwepos_owner_or_admin_debts" ON pos_debts;
 DROP POLICY IF EXISTS "shwepos_owner_or_admin_expenses" ON pos_expenses;
 DROP POLICY IF EXISTS "shwepos_owner_or_admin_deliveries" ON pos_deliveries;
+DROP POLICY IF EXISTS "shwepos_owner_or_admin_staff" ON pos_staff;
 DROP POLICY IF EXISTS "shwepos_admin_passes" ON pos_access_passes;
 DROP POLICY IF EXISTS "shwepos_assigned_read_pass" ON pos_access_passes;
 DROP POLICY IF EXISTS "shwepos_admin_licenses" ON pos_user_licenses;
 DROP POLICY IF EXISTS "shwepos_user_read_own_license" ON pos_user_licenses;
 
--- Authenticated Shop Owner (with active license) OR Admin has full CRUD on their own shop data
+-- Authenticated Shop Owner (with active license) OR Admin has full CRUD on their own shop & branch data
 CREATE POLICY "shwepos_owner_or_admin_shops" ON pos_shops
   FOR ALL TO authenticated
-  USING (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()))
-  WITH CHECK (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()));
+  USING (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()))
+  WITH CHECK (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()));
 
 CREATE POLICY "shwepos_owner_or_admin_products" ON pos_products
   FOR ALL TO authenticated
-  USING (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()))
-  WITH CHECK (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()));
+  USING (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()))
+  WITH CHECK (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()));
 
 CREATE POLICY "shwepos_owner_or_admin_sales" ON pos_sales
   FOR ALL TO authenticated
-  USING (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()))
-  WITH CHECK (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()));
+  USING (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()))
+  WITH CHECK (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()));
 
 CREATE POLICY "shwepos_owner_or_admin_purchases" ON pos_purchases
   FOR ALL TO authenticated
-  USING (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()))
-  WITH CHECK (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()));
+  USING (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()))
+  WITH CHECK (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()));
 
 CREATE POLICY "shwepos_owner_or_admin_stock_logs" ON pos_stock_logs
   FOR ALL TO authenticated
-  USING (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()))
-  WITH CHECK (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()));
+  USING (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()))
+  WITH CHECK (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()));
 
 CREATE POLICY "shwepos_owner_or_admin_debts" ON pos_debts
   FOR ALL TO authenticated
-  USING (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()))
-  WITH CHECK (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()));
+  USING (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()))
+  WITH CHECK (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()));
 
 CREATE POLICY "shwepos_owner_or_admin_expenses" ON pos_expenses
   FOR ALL TO authenticated
-  USING (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()))
-  WITH CHECK (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()));
+  USING (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()))
+  WITH CHECK (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()));
 
 CREATE POLICY "shwepos_owner_or_admin_deliveries" ON pos_deliveries
   FOR ALL TO authenticated
-  USING (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()))
-  WITH CHECK (public.is_shwepos_admin() OR (owner_id = auth.uid()::text AND public.has_active_shwepos_license()));
+  USING (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()))
+  WITH CHECK (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()));
+
+CREATE POLICY "shwepos_owner_or_admin_staff" ON pos_staff
+  FOR ALL TO authenticated
+  USING (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()))
+  WITH CHECK (public.is_shwepos_admin() OR (public.owns_shwepos_shop(owner_id) AND public.has_active_shwepos_license()));
 
 -- Access Passes & User Licenses Policies
 CREATE POLICY "shwepos_admin_passes" ON pos_access_passes

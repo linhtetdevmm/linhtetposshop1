@@ -32,8 +32,17 @@ export const StockView: React.FC<StockViewProps> = ({
     deleteProduct,
     updateStockLog,
     deleteStockLog,
+    effectivePermissions,
   } = usePos();
   const t = useT(lang);
+
+  const canViewCostProfit = effectivePermissions.viewCostAndProfit;
+  const canAdjustStock = effectivePermissions.adjustStock;
+  const canManageProducts = effectivePermissions.manageProducts;
+  const canDeleteProducts = effectivePermissions.deleteProducts;
+  const canDeleteRecords = effectivePermissions.deleteRecords;
+  const showProdActions = canAdjustStock || canManageProducts || canDeleteProducts;
+  const showLogActions = canAdjustStock || canDeleteRecords;
 
   const [lowOnly, setLowOnly] = useState(initialLowOnlyKey > 0);
   const [thresholdInput, setThresholdInput] = useState(
@@ -184,25 +193,29 @@ export const StockView: React.FC<StockViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Valuation KPI Strip */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-5">
-          <div className="text-xs text-titanium-500 dark:text-titanium-400">{t('stockValuationCost')}</div>
-          <div className="mt-1.5 text-xl font-bold font-mono-num text-titanium-900 dark:text-titanium-50">
-            {formatMMK(valuation.costValue)}
+      <div className={`grid grid-cols-1 ${canViewCostProfit ? 'md:grid-cols-3' : ''} gap-4`}>
+        {canViewCostProfit && (
+          <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-5">
+            <div className="text-xs text-titanium-500 dark:text-titanium-400">{t('stockValuationCost')}</div>
+            <div className="mt-1.5 text-xl font-bold font-mono-num text-titanium-900 dark:text-titanium-50">
+              {formatMMK(valuation.costValue)}
+            </div>
           </div>
-        </div>
+        )}
         <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-5">
           <div className="text-xs text-titanium-500 dark:text-titanium-400">{t('stockValuationRetail')}</div>
           <div className="mt-1.5 text-xl font-bold font-mono-num text-burgundy-800 dark:text-burgundy-300">
             {formatMMK(valuation.retailValue)}
           </div>
         </div>
-        <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-5">
-          <div className="text-xs text-titanium-500 dark:text-titanium-400">{t('potentialProfit')}</div>
-          <div className="mt-1.5 text-xl font-bold font-mono-num text-emerald-700 dark:text-emerald-400">
-            +{formatMMK(valuation.potentialProfit)}
+        {canViewCostProfit && (
+          <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-5">
+            <div className="text-xs text-titanium-500 dark:text-titanium-400">{t('potentialProfit')}</div>
+            <div className="mt-1.5 text-xl font-bold font-mono-num text-emerald-700 dark:text-emerald-400">
+              +{formatMMK(valuation.potentialProfit)}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Inventory Stock Table */}
@@ -280,8 +293,12 @@ export const StockView: React.FC<StockViewProps> = ({
                 <th className="px-4 py-3 font-medium">{t('productName')}</th>
                 <th className="px-4 py-3 font-medium text-right">{t('stock')}</th>
                 <th className="px-4 py-3 font-medium text-right">{t('minStock')}</th>
-                <th className="px-4 py-3 font-medium text-right">{t('stockValuationCost')}</th>
-                <th className="px-5 py-3 font-medium text-right">{t('actions')}</th>
+                {canViewCostProfit && (
+                  <th className="px-4 py-3 font-medium text-right">{t('stockValuationCost')}</th>
+                )}
+                {showProdActions && (
+                  <th className="px-5 py-3 font-medium text-right">{t('actions')}</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-titanium-100 dark:divide-titanium-800">
@@ -345,41 +362,51 @@ export const StockView: React.FC<StockViewProps> = ({
                     <td className="px-4 py-3 text-right font-mono-num text-titanium-500 dark:text-titanium-400">
                       {threshold}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono-num text-titanium-700 dark:text-titanium-300">
-                      {formatMMK(Math.max(0, p.stock) * p.costPrice)}
-                    </td>
-                    <td className="px-5 py-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-3">
-                        <button
-                          onClick={() => {
-                            setAdjustTarget(p);
-                            setAdjType('in');
-                            setAdjQty('5');
-                            setAdjReason('');
-                          }}
-                          className="inline-flex items-center gap-1.5 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline whitespace-nowrap"
-                        >
-                          <SlidersHorizontal className="w-3.5 h-3.5" />
-                          {t('adjustStock')}
-                        </button>
-                        <button
-                          onClick={() => openEditProduct(p)}
-                          className="inline-flex items-center text-titanium-500 hover:text-burgundy-700 dark:hover:text-burgundy-300"
-                          aria-label={t('edit')}
-                          title={t('edit')}
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => deleteProduct(p.id)}
-                          className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
-                          aria-label={t('delete')}
-                          title={t('delete')}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </td>
+                    {canViewCostProfit && (
+                      <td className="px-4 py-3 text-right font-mono-num text-titanium-700 dark:text-titanium-300">
+                        {formatMMK(Math.max(0, p.stock) * p.costPrice)}
+                      </td>
+                    )}
+                    {showProdActions && (
+                      <td className="px-5 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-3">
+                          {canAdjustStock && (
+                            <button
+                              onClick={() => {
+                                setAdjustTarget(p);
+                                setAdjType('in');
+                                setAdjQty('5');
+                                setAdjReason('');
+                              }}
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline whitespace-nowrap"
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                              {t('adjustStock')}
+                            </button>
+                          )}
+                          {canManageProducts && (
+                            <button
+                              onClick={() => openEditProduct(p)}
+                              className="inline-flex items-center text-titanium-500 hover:text-burgundy-700 dark:hover:text-burgundy-300"
+                              aria-label={t('edit')}
+                              title={t('edit')}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {canDeleteProducts && (
+                            <button
+                              onClick={() => deleteProduct(p.id)}
+                              className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
+                              aria-label={t('delete')}
+                              title={t('delete')}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
@@ -405,7 +432,9 @@ export const StockView: React.FC<StockViewProps> = ({
                   {t('previousStock')} → {t('newStock')}
                 </th>
                 <th className="px-4 py-3 font-medium">{t('reason')}</th>
-                <th className="px-5 py-3 font-medium text-right">{t('actions')}</th>
+                {showLogActions && (
+                  <th className="px-5 py-3 font-medium text-right">{t('actions')}</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-titanium-100 dark:divide-titanium-800">
@@ -439,22 +468,30 @@ export const StockView: React.FC<StockViewProps> = ({
                   <td className="px-4 py-2.5 text-xs text-titanium-600 dark:text-titanium-400">
                     {log.reason}
                   </td>
-                  <td className="px-5 py-2.5 text-right whitespace-nowrap">
-                    <button
-                      onClick={() => openEditLog(log)}
-                      className="inline-flex items-center text-titanium-500 hover:text-burgundy-700 dark:hover:text-burgundy-300 mr-3"
-                      aria-label={t('edit')}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      onClick={() => deleteStockLog(log.id)}
-                      className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
-                      aria-label={t('delete')}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </td>
+                  {showLogActions && (
+                    <td className="px-5 py-2.5 text-right whitespace-nowrap">
+                      {canAdjustStock && (
+                        <button
+                          onClick={() => openEditLog(log)}
+                          className={`inline-flex items-center text-titanium-500 hover:text-burgundy-700 dark:hover:text-burgundy-300 ${
+                            canDeleteRecords ? 'mr-3' : ''
+                          }`}
+                          aria-label={t('edit')}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {canDeleteRecords && (
+                        <button
+                          onClick={() => deleteStockLog(log.id)}
+                          className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
+                          aria-label={t('delete')}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -605,37 +642,54 @@ export const StockView: React.FC<StockViewProps> = ({
                   />
                 </div>
               </div>
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">{t('costPrice')}</label>
-                  <input
-                    type="number"
-                    min={0}
-                    required
-                    value={epCost}
-                    onChange={(e) => {
-                      setEpCost(e.target.value);
-                      setEpSell(String(calculateSellPrice(Number(e.target.value) || 0, Number(epMargin) || 0)));
-                    }}
-                    className="w-full px-3 py-2 text-sm font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-                  />
+              {canViewCostProfit ? (
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">{t('costPrice')}</label>
+                    <input
+                      type="number"
+                      min={0}
+                      required
+                      value={epCost}
+                      onChange={(e) => {
+                        setEpCost(e.target.value);
+                        setEpSell(String(calculateSellPrice(Number(e.target.value) || 0, Number(epMargin) || 0)));
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">{t('marginPercent')}</label>
+                    <input
+                      type="number"
+                      step="any"
+                      inputMode="decimal"
+                      min={0}
+                      required
+                      value={epMargin}
+                      onChange={(e) => {
+                        setEpMargin(e.target.value);
+                        setEpSell(String(calculateSellPrice(Number(epCost) || 0, Number(e.target.value) || 0)));
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">{t('sellPrice')}</label>
+                    <input
+                      type="number"
+                      min={0}
+                      required
+                      value={epSell}
+                      onChange={(e) => {
+                        setEpSell(e.target.value);
+                        setEpMargin(String(calculateMarginPercent(Number(epCost) || 0, Number(e.target.value) || 0)));
+                      }}
+                      className="w-full px-3 py-2 text-sm font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">{t('marginPercent')}</label>
-                  <input
-                    type="number"
-                    step="any"
-                    inputMode="decimal"
-                    min={0}
-                    required
-                    value={epMargin}
-                    onChange={(e) => {
-                      setEpMargin(e.target.value);
-                      setEpSell(String(calculateSellPrice(Number(epCost) || 0, Number(e.target.value) || 0)));
-                    }}
-                    className="w-full px-3 py-2 text-sm font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-                  />
-                </div>
+              ) : (
                 <div>
                   <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">{t('sellPrice')}</label>
                   <input
@@ -650,7 +704,7 @@ export const StockView: React.FC<StockViewProps> = ({
                     className="w-full px-3 py-2 text-sm font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
                   />
                 </div>
-              </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">{t('stock')}</label>

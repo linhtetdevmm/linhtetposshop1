@@ -56,6 +56,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   }
 
   const body = parseBody(req.body);
+  const action = typeof body.action === 'string' ? body.action : '';
   const ownerId = typeof body.ownerId === 'string' ? body.ownerId : '';
   if (!ownerId) {
     return res.status(400).json({ ok: false, error: 'ownerId is required.' });
@@ -78,9 +79,35 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       return res.status(401).json({ ok: false, error: 'Invalid or expired session.' });
     }
     const isAdminCaller = (caller.email || '').trim().toLowerCase() === 'loveking20178@gmail.com';
-    if (caller.id !== ownerId && !isAdminCaller) {
+    const isOwnerShop = ownerId === caller.id || ownerId.startsWith(`${caller.id}__br_`);
+    if (!isOwnerShop && !isAdminCaller) {
       return res.status(403).json({ ok: false, error: 'Access denied for this shop.' });
     }
+
+    if (action === 'list_branches') {
+      const baseUid = ownerId.includes('__br_') ? ownerId.split('__br_')[0] : ownerId;
+      const safeUid = baseUid.replace(/[^a-zA-Z0-9_-]/g, '');
+      const { data: rows, error: brErr } = await supabase
+        .from('pos_shops')
+        .select('*')
+        .or(`owner_id.eq.${safeUid},owner_id.like.${safeUid}__br_%`)
+        .order('updated_at', { ascending: false });
+      if (brErr) throw new Error(brErr.message);
+      return res.status(200).json({
+        ok: true,
+        branches: (rows || []).map((r) => ({
+          shopId: String(r.owner_id),
+          ownerId: baseUid,
+          shopName: String(r.shop_name || 'Lin Pos System Shop'),
+          shopSubtitle: String(r.shop_subtitle || ''),
+          phone: String(r.phone || ''),
+          address: String(r.address || ''),
+          defaultMarginPercent: Number(r.default_margin_percent ?? 20),
+          isMain: String(r.owner_id) === baseUid,
+        })),
+      });
+    }
+
     const [shopRes, prodRes, salesRes, purchRes, logsRes, debtsRes, expRes, delivRes] =
       await Promise.all([
         supabase.from('pos_shops').select('*').eq('owner_id', ownerId).maybeSingle(),

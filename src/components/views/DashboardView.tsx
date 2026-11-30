@@ -25,8 +25,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onOpenVoucher,
 }) => {
-  const { products, sales, debts, expenses, deliveries, lang, darkMode, saveExpense } = usePos();
+  const {
+    products,
+    sales,
+    debts,
+    expenses,
+    deliveries,
+    lang,
+    darkMode,
+    saveExpense,
+    effectivePermissions,
+  } = usePos();
   const t = useT(lang);
+
+  const canViewCostProfit = effectivePermissions.viewCostAndProfit;
+  const canViewExpenses = effectivePermissions.viewExpenses || canViewCostProfit;
+  const canQuickExpense = effectivePermissions.manageDebtsAndExpenses;
 
   const today = getTodayISO();
   const currentMonth = today.slice(0, 7);
@@ -135,8 +149,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6 pb-20">
-      {/* Primary 4-Column KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* Primary KPI Strip */}
+      <div
+        className={`grid grid-cols-1 sm:grid-cols-2 ${
+          canViewCostProfit ? 'xl:grid-cols-4' : 'xl:grid-cols-3'
+        } gap-4`}
+      >
         <div className="bg-gradient-to-br from-burgundy-800 via-burgundy-700 to-burgundy-900 dark:from-burgundy-800 dark:via-burgundy-900 dark:to-titanium-900 text-white border border-burgundy-700 dark:border-burgundy-700/70 rounded-xl p-5 shadow-md shadow-burgundy-900/15">
           <div className="text-xs font-medium text-burgundy-100">
             {t('todaySales')}
@@ -157,28 +175,35 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {formatMMK(stats.monthSalesTotal)}
           </div>
           <div className="mt-2 text-xs text-titanium-500 dark:text-titanium-400">
-            {currentMonth} · {t('monthlyExpenses')}:{' '}
-            <span className="font-mono-num">{formatMMK(stats.monthExpensesTotal)}</span>
+            {currentMonth}
+            {canViewExpenses && (
+              <>
+                {' '}· {t('monthlyExpenses')}:{' '}
+                <span className="font-mono-num">{formatMMK(stats.monthExpensesTotal)}</span>
+              </>
+            )}
           </div>
         </div>
 
-        <div className="bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl p-5 shadow-xs">
-          <div className="text-xs font-medium text-titanium-500 dark:text-titanium-400">
-            {t('netProfit')} ({currentMonth})
+        {canViewCostProfit && (
+          <div className="bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl p-5 shadow-xs">
+            <div className="text-xs font-medium text-titanium-500 dark:text-titanium-400">
+              {t('netProfit')} ({currentMonth})
+            </div>
+            <div
+              className={`mt-2 text-2xl font-bold font-mono-num ${
+                stats.netProfit >= 0
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-red-700 dark:text-red-400'
+              }`}
+            >
+              {formatMMK(stats.netProfit)}
+            </div>
+            <div className="mt-2 text-xs text-titanium-500 dark:text-titanium-400">
+              {t('grossProfit')} − {t('expensesCol')}
+            </div>
           </div>
-          <div
-            className={`mt-2 text-2xl font-bold font-mono-num ${
-              stats.netProfit >= 0
-                ? 'text-emerald-700 dark:text-emerald-400'
-                : 'text-red-700 dark:text-red-400'
-            }`}
-          >
-            {formatMMK(stats.netProfit)}
-          </div>
-          <div className="mt-2 text-xs text-titanium-500 dark:text-titanium-400">
-            {t('grossProfit')} − {t('expensesCol')}
-          </div>
-        </div>
+        )}
 
         <div className="bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl p-5 shadow-xs">
           <div className="text-xs font-medium text-titanium-500 dark:text-titanium-400">
@@ -203,54 +228,68 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* Secondary Operational Summary Row (Flat Hairline Bar) */}
-      <div className="bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl px-5 py-3.5 shadow-xs flex flex-wrap items-center justify-between gap-4 text-sm">
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-          <div>
-            <span className="text-xs text-titanium-500 dark:text-titanium-400 mr-2">
-              {t('totalReceivable')}:
-            </span>
-            <span className="font-mono-num font-semibold text-burgundy-700 dark:text-burgundy-300">
-              {formatMMK(stats.totalReceivable)}
-            </span>
+      {(effectivePermissions.viewDebts ||
+        effectivePermissions.viewDelivery ||
+        effectivePermissions.viewReports) && (
+        <div className="bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl px-5 py-3.5 shadow-xs flex flex-wrap items-center justify-between gap-4 text-sm">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+            {effectivePermissions.viewDebts && (
+              <>
+                <div>
+                  <span className="text-xs text-titanium-500 dark:text-titanium-400 mr-2">
+                    {t('totalReceivable')}:
+                  </span>
+                  <span className="font-mono-num font-semibold text-burgundy-700 dark:text-burgundy-300">
+                    {formatMMK(stats.totalReceivable)}
+                  </span>
+                </div>
+                <span className="text-titanium-300 dark:text-titanium-700" aria-hidden="true">
+                  |
+                </span>
+                <div>
+                  <span className="text-xs text-titanium-500 dark:text-titanium-400 mr-2">
+                    {t('totalPayable')}:
+                  </span>
+                  <span className="font-mono-num font-semibold text-amber-700 dark:text-amber-400">
+                    {formatMMK(stats.totalPayable)}
+                  </span>
+                </div>
+              </>
+            )}
+            {effectivePermissions.viewDebts && effectivePermissions.viewDelivery && (
+              <span className="text-titanium-300 dark:text-titanium-700" aria-hidden="true">
+                |
+              </span>
+            )}
+            {effectivePermissions.viewDelivery && (
+              <div>
+                <span className="text-xs text-titanium-500 dark:text-titanium-400 mr-2">
+                  {t('pendingDeliveries')}:
+                </span>
+                <span className="font-mono-num font-semibold text-titanium-800 dark:text-titanium-200">
+                  {stats.activeDeliveries}
+                </span>
+              </div>
+            )}
           </div>
-          <span className="text-titanium-300 dark:text-titanium-700" aria-hidden="true">
-            |
-          </span>
-          <div>
-            <span className="text-xs text-titanium-500 dark:text-titanium-400 mr-2">
-              {t('totalPayable')}:
-            </span>
-            <span className="font-mono-num font-semibold text-amber-700 dark:text-amber-400">
-              {formatMMK(stats.totalPayable)}
-            </span>
-          </div>
-          <span className="text-titanium-300 dark:text-titanium-700" aria-hidden="true">
-            |
-          </span>
-          <div>
-            <span className="text-xs text-titanium-500 dark:text-titanium-400 mr-2">
-              {t('pendingDeliveries')}:
-            </span>
-            <span className="font-mono-num font-semibold text-titanium-800 dark:text-titanium-200">
-              {stats.activeDeliveries}
-            </span>
-          </div>
+          {effectivePermissions.viewReports && (
+            <button
+              onClick={() => onNavigate('reports')}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline whitespace-nowrap shrink-0"
+            >
+              {t('navReports')}
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
-        <button
-          onClick={() => onNavigate('reports')}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline whitespace-nowrap shrink-0"
-        >
-          {t('navReports')}
-          <ArrowRight className="w-3.5 h-3.5" />
-        </button>
-      </div>
+      )}
 
       {/* Main Chart + Low Stock Watchlist */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl p-5 shadow-xs">
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-sm font-semibold text-titanium-900 dark:text-titanium-50">
-              {t('revenueProfitChart')}
+              {canViewCostProfit ? t('revenueProfitChart') : t('revenue')}
             </h3>
             <span className="text-xs text-titanium-500 dark:text-titanium-400 font-mono-num">
               MMK (Ks)
@@ -301,20 +340,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     radius={[4, 4, 0, 0]}
                     maxBarSize={32}
                   />
-                  <Bar
-                    dataKey="profit"
-                    name={t('profit')}
-                    fill={darkMode ? '#4ade80' : '#2f7d4e'}
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={32}
-                  />
-                  <Bar
-                    dataKey="expense"
-                    name={t('expense')}
-                    fill={darkMode ? '#fb923c' : '#d95d24'}
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={32}
-                  />
+                  {canViewCostProfit && (
+                    <Bar
+                      dataKey="profit"
+                      name={t('profit')}
+                      fill={darkMode ? '#4ade80' : '#2f7d4e'}
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={32}
+                    />
+                  )}
+                  {canViewExpenses && (
+                    <Bar
+                      dataKey="expense"
+                      name={t('expense')}
+                      fill={darkMode ? '#fb923c' : '#d95d24'}
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={32}
+                    />
+                  )}
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -327,12 +370,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <h3 className="text-sm font-semibold text-titanium-900 dark:text-titanium-50">
               {t('lowStockAlerts')}
             </h3>
-            <button
-              onClick={() => onNavigate('stock')}
-              className="text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline whitespace-nowrap"
-            >
-              {t('viewAll')}
-            </button>
+            {effectivePermissions.viewStock && (
+              <button
+                onClick={() => onNavigate('stock')}
+                className="text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline whitespace-nowrap"
+              >
+                {t('viewAll')}
+              </button>
+            )}
           </div>
           {stats.lowStockProducts.length === 0 ? (
             <div className="flex-1 flex items-center justify-center text-sm text-titanium-500 dark:text-titanium-400 text-center py-8">
@@ -377,12 +422,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <h3 className="text-sm font-semibold text-titanium-900 dark:text-titanium-50">
             {t('recentSales')}
           </h3>
-          <button
-            onClick={() => onNavigate('pos')}
-            className="text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline whitespace-nowrap"
-          >
-            {t('viewAll')}
-          </button>
+          {effectivePermissions.usePos && (
+            <button
+              onClick={() => onNavigate('pos')}
+              className="text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline whitespace-nowrap"
+            >
+              {t('viewAll')}
+            </button>
+          )}
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
@@ -393,7 +440,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <th className="px-4 py-3 font-medium">{t('customerName')}</th>
                 <th className="px-4 py-3 font-medium">{t('paymentMethod')}</th>
                 <th className="px-4 py-3 font-medium text-right">{t('grandTotal')}</th>
-                <th className="px-4 py-3 font-medium text-right">{t('profit')}</th>
+                {canViewCostProfit && (
+                  <th className="px-4 py-3 font-medium text-right">{t('profit')}</th>
+                )}
                 <th className="px-5 py-3 font-medium text-right">{t('voucher')}</th>
               </tr>
             </thead>
@@ -418,9 +467,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <td className="px-4 py-3 text-right font-mono-num font-semibold text-titanium-900 dark:text-titanium-50 whitespace-nowrap">
                     {formatMMK(sale.total)}
                   </td>
-                  <td className="px-4 py-3 text-right font-mono-num text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                    +{formatMMK(sale.profit)}
-                  </td>
+                  {canViewCostProfit && (
+                    <td className="px-4 py-3 text-right font-mono-num text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                      +{formatMMK(sale.profit)}
+                    </td>
+                  )}
                   <td className="px-5 py-3 text-right">
                     <button
                       onClick={() => onOpenVoucher(sale)}
@@ -434,7 +485,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               ))}
               {sales.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-5 py-10 text-center text-titanium-500 dark:text-titanium-400">
+                  <td colSpan={canViewCostProfit ? 7 : 6} className="px-5 py-10 text-center text-titanium-500 dark:text-titanium-400">
                     No sales recorded yet.
                   </td>
                 </tr>
@@ -445,17 +496,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* Floating Quick Expense Button */}
-      <button
-        type="button"
-        onClick={openQuickExpense}
-        className="fixed bottom-6 right-6 z-30 inline-flex items-center gap-2 px-4 py-3 text-xs sm:text-sm font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-xl shadow-lg shadow-burgundy-900/25 border border-burgundy-500/30 transition-all active:scale-[0.98] whitespace-nowrap"
-      >
-        <Plus className="w-4 h-4" />
-        <span>{t('quickExpense')}</span>
-      </button>
+      {canQuickExpense && (
+        <button
+          type="button"
+          onClick={openQuickExpense}
+          className="fixed bottom-6 right-6 z-30 inline-flex items-center gap-2 px-4 py-3 text-xs sm:text-sm font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-xl shadow-lg shadow-burgundy-900/25 border border-burgundy-500/30 transition-all active:scale-[0.98] whitespace-nowrap"
+        >
+          <Plus className="w-4 h-4" />
+          <span>{t('quickExpense')}</span>
+        </button>
+      )}
 
       {/* Quick Expense Modal */}
-      {quickExpenseOpen && (
+      {canQuickExpense && quickExpenseOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-titanium-950/60 backdrop-blur-xs p-4">
           <form
             onSubmit={handleQuickExpenseSubmit}

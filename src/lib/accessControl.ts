@@ -201,3 +201,30 @@ export function getSubscriptionProgressPercent(
   return Math.min(100, Math.max(1, rawPct));
 }
 
+export async function hashPin(pin: string): Promise<string> {
+  const normalized = pin.trim();
+  if (!normalized) return '';
+  try {
+    const encoder = new TextEncoder();
+    const data = encoder.encode(`linpos_pin_v1:${normalized}`);
+    const digest = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    // Fallback deterministic non-plaintext encoding if SubtleCrypto unavailable in insecure context
+    let h = 2166136261;
+    const input = `linpos_pin_v1:${normalized}`;
+    for (let i = 0; i < input.length; i++) {
+      h ^= input.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `fnv_${(h >>> 0).toString(16).padStart(8, '0')}_${normalized.length}`;
+  }
+}
+
+export async function verifyPinHash(pin: string, storedHash?: string): Promise<boolean> {
+  if (!storedHash) return false;
+  const computed = await hashPin(pin);
+  return computed === storedHash;
+}
+
+

@@ -19,8 +19,19 @@ function isWholesalePurchase(pur: Purchase): boolean {
 }
 
 export const PurchasesView: React.FC = () => {
-  const { purchases, products, lang, createPurchase, updatePurchase, deletePurchase } = usePos();
+  const {
+    purchases,
+    products,
+    lang,
+    createPurchase,
+    updatePurchase,
+    deletePurchase,
+    effectivePermissions,
+  } = usePos();
   const t = useT(lang);
+
+  const canViewCostProfit = effectivePermissions.viewCostAndProfit;
+  const canDeleteRecords = effectivePermissions.deleteRecords;
 
   // List filters
   const [filterMode, setFilterMode] = useState<PurchaseFilter>('all');
@@ -397,32 +408,34 @@ export const PurchasesView: React.FC = () => {
       </div>
 
       {/* Single-elevation Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-titanium-200 dark:divide-titanium-800">
-        <div className="px-5 py-3.5">
-          <div className="text-xs text-titanium-500 dark:text-titanium-400">{t('totalAmount')}</div>
-          <div className="mt-1 text-lg font-mono-num font-bold text-titanium-900 dark:text-titanium-50">
-            {formatMMK(totalSpent)}
+      {canViewCostProfit && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-titanium-200 dark:divide-titanium-800">
+          <div className="px-5 py-3.5">
+            <div className="text-xs text-titanium-500 dark:text-titanium-400">{t('totalAmount')}</div>
+            <div className="mt-1 text-lg font-mono-num font-bold text-titanium-900 dark:text-titanium-50">
+              {formatMMK(totalSpent)}
+            </div>
+          </div>
+          <div className="px-5 py-3.5">
+            <div className="text-xs text-titanium-500 dark:text-titanium-400">
+              {t('wholesaleOrdersCount')} ({wholesaleCount})
+            </div>
+            <div className="mt-1 text-lg font-mono-num font-bold text-burgundy-700 dark:text-burgundy-300">
+              {formatMMK(wholesaleSpent)}
+            </div>
+          </div>
+          <div className="px-5 py-3.5">
+            <div className="text-xs text-titanium-500 dark:text-titanium-400">
+              {t('credit')} ({creditCount})
+            </div>
+            <div className="mt-1 text-lg font-mono-num font-bold text-amber-700 dark:text-amber-400">
+              {formatMMK(
+                purchases.reduce((s, p) => s + Math.max(0, p.totalAmount - p.paidAmount), 0)
+              )}
+            </div>
           </div>
         </div>
-        <div className="px-5 py-3.5">
-          <div className="text-xs text-titanium-500 dark:text-titanium-400">
-            {t('wholesaleOrdersCount')} ({wholesaleCount})
-          </div>
-          <div className="mt-1 text-lg font-mono-num font-bold text-burgundy-700 dark:text-burgundy-300">
-            {formatMMK(wholesaleSpent)}
-          </div>
-        </div>
-        <div className="px-5 py-3.5">
-          <div className="text-xs text-titanium-500 dark:text-titanium-400">
-            {t('credit')} ({creditCount})
-          </div>
-          <div className="mt-1 text-lg font-mono-num font-bold text-amber-700 dark:text-amber-400">
-            {formatMMK(
-              purchases.reduce((s, p) => s + Math.max(0, p.totalAmount - p.paidAmount), 0)
-            )}
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* Purchases Table */}
       <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl overflow-hidden">
@@ -434,8 +447,12 @@ export const PurchasesView: React.FC = () => {
                 <th className="px-4 py-3 font-medium">{t('date')}</th>
                 <th className="px-4 py-3 font-medium">{t('supplierName')}</th>
                 <th className="px-4 py-3 font-medium">{t('purchaseStatus')}</th>
-                <th className="px-4 py-3 font-medium text-right">{t('totalAmount')}</th>
-                <th className="px-4 py-3 font-medium text-right">{t('paidAmount')}</th>
+                {canViewCostProfit && (
+                  <>
+                    <th className="px-4 py-3 font-medium text-right">{t('totalAmount')}</th>
+                    <th className="px-4 py-3 font-medium text-right">{t('paidAmount')}</th>
+                  </>
+                )}
                 <th className="px-5 py-3 font-medium text-right">{t('actions')}</th>
               </tr>
             </thead>
@@ -488,36 +505,44 @@ export const PurchasesView: React.FC = () => {
                         {pur.status === 'paid' ? t('paid') : t('credit')}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-right font-mono-num font-semibold text-titanium-900 dark:text-titanium-50 whitespace-nowrap">
-                      {formatMMK(pur.totalAmount)}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono-num text-titanium-600 dark:text-titanium-400 whitespace-nowrap">
-                      {formatMMK(pur.paidAmount)}
-                    </td>
+                    {canViewCostProfit && (
+                      <>
+                        <td className="px-4 py-3 text-right font-mono-num font-semibold text-titanium-900 dark:text-titanium-50 whitespace-nowrap">
+                          {formatMMK(pur.totalAmount)}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono-num text-titanium-600 dark:text-titanium-400 whitespace-nowrap">
+                          {formatMMK(pur.paidAmount)}
+                        </td>
+                      </>
+                    )}
                     <td className="px-5 py-3 text-right whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => openEdit(pur)}
-                        className="inline-flex items-center text-titanium-500 hover:text-burgundy-700 dark:hover:text-burgundy-300 mr-3"
+                        className={`inline-flex items-center text-titanium-500 hover:text-burgundy-700 dark:hover:text-burgundy-300 ${
+                          canDeleteRecords ? 'mr-3' : ''
+                        }`}
                         aria-label={t('edit')}
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => deletePurchase(pur.id)}
-                        className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
-                        aria-label={t('delete')}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {canDeleteRecords && (
+                        <button
+                          type="button"
+                          onClick={() => deletePurchase(pur.id)}
+                          className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
+                          aria-label={t('delete')}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );
               })}
               {filteredPurchases.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-5 py-10 text-center">
+                  <td colSpan={canViewCostProfit ? 7 : 5} className="px-5 py-10 text-center">
                     <div className="text-sm text-titanium-500 dark:text-titanium-400 mb-3">
                       {lang === 'my' ? 'အဝယ်စာရင်း မရှိသေးပါ။' : 'No matching purchase orders found.'}
                     </div>
@@ -663,7 +688,7 @@ export const PurchasesView: React.FC = () => {
               <div className="bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-800 rounded-lg p-3.5 space-y-3">
                 {purchaseMode === 'retail' ? (
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                    <div className="sm:col-span-5">
+                    <div className={canViewCostProfit ? 'sm:col-span-5' : 'sm:col-span-7'}>
                       <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
                         {t('productName')}
                       </label>
@@ -680,7 +705,7 @@ export const PurchasesView: React.FC = () => {
                         ))}
                       </select>
                     </div>
-                    <div className="sm:col-span-2">
+                    <div className={canViewCostProfit ? 'sm:col-span-2' : 'sm:col-span-3'}>
                       <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
                         {t('qtyCol')}
                       </label>
@@ -692,18 +717,20 @@ export const PurchasesView: React.FC = () => {
                         className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
                       />
                     </div>
-                    <div className="sm:col-span-3">
-                      <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
-                        {t('costPrice')}
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={costPrice}
-                        onChange={(e) => setCostPrice(e.target.value)}
-                        className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-                      />
-                    </div>
+                    {canViewCostProfit && (
+                      <div className="sm:col-span-3">
+                        <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
+                          {t('costPrice')}
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={costPrice}
+                          onChange={(e) => setCostPrice(e.target.value)}
+                          className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                        />
+                      </div>
+                    )}
                     <div className="sm:col-span-2">
                       <button
                         type="button"
@@ -731,7 +758,9 @@ export const PurchasesView: React.FC = () => {
                           <option value="">-- Select --</option>
                           {products.map((p) => (
                             <option key={p.id} value={p.id}>
-                              {p.sku} · {p.name} ({formatMMK(p.costPrice)} / {p.unit})
+                              {canViewCostProfit
+                                ? `${p.sku} · ${p.name} (${formatMMK(p.costPrice)} / ${p.unit})`
+                                : `${p.sku} · ${p.name} (${p.stock} ${p.unit})`}
                             </option>
                           ))}
                         </select>
@@ -763,36 +792,40 @@ export const PurchasesView: React.FC = () => {
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                      <div className="sm:col-span-4">
-                        <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
-                          {t('packPrice')}
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={packCost}
-                          onChange={(e) => setPackCost(e.target.value)}
-                          placeholder={
-                            selectedProduct
-                              ? String(selectedProduct.costPrice * previewUnitsPerPack)
-                              : '0'
-                          }
-                          className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-                        />
-                      </div>
-                      <div className="sm:col-span-3">
-                        <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
-                          {t('wholesaleDiscount')}
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={wholesaleDiscount}
-                          onChange={(e) => setWholesaleDiscount(e.target.value)}
-                          className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-                        />
-                      </div>
-                      <div className="sm:col-span-3">
+                      {canViewCostProfit && (
+                        <>
+                          <div className="sm:col-span-4">
+                            <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
+                              {t('packPrice')}
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={packCost}
+                              onChange={(e) => setPackCost(e.target.value)}
+                              placeholder={
+                                selectedProduct
+                                  ? String(selectedProduct.costPrice * previewUnitsPerPack)
+                                  : '0'
+                              }
+                              className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                            />
+                          </div>
+                          <div className="sm:col-span-3">
+                            <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
+                              {t('wholesaleDiscount')}
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={wholesaleDiscount}
+                              onChange={(e) => setWholesaleDiscount(e.target.value)}
+                              className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                            />
+                          </div>
+                        </>
+                      )}
+                      <div className={canViewCostProfit ? 'sm:col-span-3' : 'sm:col-span-9'}>
                         <div className="flex flex-wrap gap-1">
                           {PACK_PRESETS.map((preset) => (
                             <button
@@ -810,7 +843,7 @@ export const PurchasesView: React.FC = () => {
                           ))}
                         </div>
                       </div>
-                      <div className="sm:col-span-2">
+                      <div className={canViewCostProfit ? 'sm:col-span-2' : 'sm:col-span-3'}>
                         <button
                           type="button"
                           onClick={addLine}
@@ -831,23 +864,25 @@ export const PurchasesView: React.FC = () => {
                             {selectedProduct.unit}
                           </span>
                         </div>
-                        <div className="flex items-center gap-3 font-mono-num">
-                          <span className="text-titanium-600 dark:text-titanium-300">
-                            {t('unitCostCalc')}:{' '}
-                            <span
-                              className={`font-bold ${
-                                previewEffectiveUnitCost < selectedProduct.costPrice
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-titanium-900 dark:text-titanium-50'
-                              }`}
-                            >
-                              {formatMMK(previewEffectiveUnitCost)}
+                        {canViewCostProfit && (
+                          <div className="flex items-center gap-3 font-mono-num">
+                            <span className="text-titanium-600 dark:text-titanium-300">
+                              {t('unitCostCalc')}:{' '}
+                              <span
+                                className={`font-bold ${
+                                  previewEffectiveUnitCost < selectedProduct.costPrice
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-titanium-900 dark:text-titanium-50'
+                                }`}
+                              >
+                                {formatMMK(previewEffectiveUnitCost)}
+                              </span>
                             </span>
-                          </span>
-                          <span className="font-bold text-burgundy-700 dark:text-burgundy-300">
-                            {formatMMK(previewWholesaleTotal)}
-                          </span>
-                        </div>
+                            <span className="font-bold text-burgundy-700 dark:text-burgundy-300">
+                              {formatMMK(previewWholesaleTotal)}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -871,9 +906,11 @@ export const PurchasesView: React.FC = () => {
                             <div className="text-[11px] text-titanium-500 dark:text-titanium-400 font-mono-num">
                               {it.sku}
                               {isLineWholesale && it.packCount && it.unitsPerPack
-                                ? ` · ${it.packCount}×${it.unitsPerPack}=${it.qty} (${formatMMK(it.costPrice)}/unit)`
+                                ? ` · ${it.packCount}×${it.unitsPerPack}=${it.qty}${
+                                    canViewCostProfit ? ` (${formatMMK(it.costPrice)}/unit)` : ''
+                                  }`
                                 : ''}
-                              {it.wholesaleDiscount
+                              {canViewCostProfit && it.wholesaleDiscount
                                 ? ` · -${formatMMK(it.wholesaleDiscount)}`
                                 : ''}
                             </div>
@@ -913,22 +950,26 @@ export const PurchasesView: React.FC = () => {
                                   className="w-14 px-2 py-1 text-xs bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded text-right"
                                   title={t('unitsPerPack')}
                                 />
-                                <span>@</span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={it.packCost ?? it.costPrice * (it.unitsPerPack || 1)}
-                                  onChange={(e) =>
-                                    updateWholesaleLine(
-                                      idx,
-                                      it.packCount || 1,
-                                      it.unitsPerPack || 1,
-                                      Number(e.target.value) || 0
-                                    )
-                                  }
-                                  className="w-24 px-2 py-1 text-xs bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded text-right"
-                                  title={t('packPrice')}
-                                />
+                                {canViewCostProfit && (
+                                  <>
+                                    <span>@</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={it.packCost ?? it.costPrice * (it.unitsPerPack || 1)}
+                                      onChange={(e) =>
+                                        updateWholesaleLine(
+                                          idx,
+                                          it.packCount || 1,
+                                          it.unitsPerPack || 1,
+                                          Number(e.target.value) || 0
+                                        )
+                                      }
+                                      className="w-24 px-2 py-1 text-xs bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded text-right"
+                                      title={t('packPrice')}
+                                    />
+                                  </>
+                                )}
                               </>
                             ) : (
                               <>
@@ -942,22 +983,28 @@ export const PurchasesView: React.FC = () => {
                                   className="w-16 px-2 py-1 text-xs bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded text-right"
                                   aria-label="Quantity"
                                 />
-                                <span>×</span>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={it.costPrice}
-                                  onChange={(e) =>
-                                    updateRetailLine(idx, it.qty, Number(e.target.value) || 0)
-                                  }
-                                  className="w-24 px-2 py-1 text-xs bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded text-right"
-                                  aria-label="Cost price"
-                                />
+                                {canViewCostProfit && (
+                                  <>
+                                    <span>×</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      value={it.costPrice}
+                                      onChange={(e) =>
+                                        updateRetailLine(idx, it.qty, Number(e.target.value) || 0)
+                                      }
+                                      className="w-24 px-2 py-1 text-xs bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded text-right"
+                                      aria-label="Cost price"
+                                    />
+                                  </>
+                                )}
                               </>
                             )}
-                            <span className="font-semibold w-24 text-right">
-                              {formatMMK(it.lineTotal)}
-                            </span>
+                            {canViewCostProfit && (
+                              <span className="font-semibold w-24 text-right">
+                                {formatMMK(it.lineTotal)}
+                              </span>
+                            )}
                             <button
                               type="button"
                               onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
@@ -1017,7 +1064,7 @@ export const PurchasesView: React.FC = () => {
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {paySettlement !== 'full' && (
+                  {canViewCostProfit && paySettlement !== 'full' && (
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="block text-xs text-titanium-500 dark:text-titanium-400">
@@ -1040,7 +1087,7 @@ export const PurchasesView: React.FC = () => {
                       />
                     </div>
                   )}
-                  <div className={paySettlement === 'full' ? 'sm:col-span-3' : 'sm:col-span-2'}>
+                  <div className={!canViewCostProfit || paySettlement === 'full' ? 'sm:col-span-3' : 'sm:col-span-2'}>
                     <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
                       {t('note')}
                     </label>
@@ -1060,12 +1107,14 @@ export const PurchasesView: React.FC = () => {
                   {totalModalPacks > 0 ? ` · ${totalModalPacks} ${t('totalPacksLabel')}` : ''}
                   {totalModalUnits > 0 ? ` · ${totalModalUnits} ${t('totalUnitsLabel')}` : ''}
                 </div>
-                <div className="flex items-center gap-3">
-                  <span>{t('totalAmount')}</span>
-                  <span className="font-mono-num text-burgundy-800 dark:text-burgundy-300">
-                    {formatMMK(totalAmount)}
-                  </span>
-                </div>
+                {canViewCostProfit && (
+                  <div className="flex items-center gap-3">
+                    <span>{t('totalAmount')}</span>
+                    <span className="font-mono-num text-burgundy-800 dark:text-burgundy-300">
+                      {formatMMK(totalAmount)}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 

@@ -56,6 +56,8 @@ import {
 import {
   clampNumber,
   clampString,
+  getShopOwnerUid,
+  isBranchShopId,
   type AccessPass,
   type NavTab,
   type ShopSettings,
@@ -1683,8 +1685,10 @@ export const AdminAccessView: React.FC<AdminAccessViewProps> = ({ onNavigate }) 
             ) : (
               <div className="divide-y divide-titanium-100 dark:divide-titanium-800">
                 {shops.map((s) => {
-                  const lic = licenses.find((l) => l.userId === s.id);
-                  const isOwnAdminShop = s.id === user?.uid;
+                  const baseUid = getShopOwnerUid(s.id);
+                  const isBranch = isBranchShopId(s.id);
+                  const lic = licenses.find((l) => l.userId === baseUid);
+                  const isOwnAdminShop = baseUid === user?.uid;
                   const isCurrentlyViewing = activeShopId === s.id;
                   const remDays = lic ? getRemainingDays(lic.expiresAtMs, nowMs) : 0;
 
@@ -1698,9 +1702,14 @@ export const AdminAccessView: React.FC<AdminAccessViewProps> = ({ onNavigate }) 
                           <span className="text-sm font-bold text-titanium-900 dark:text-titanium-50">
                             {s.shopName}
                           </span>
+                          {isBranch && (
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-titanium-100 dark:bg-titanium-800 text-titanium-700 dark:text-titanium-300">
+                              {lang === 'my' ? 'ဆိုင်ခွဲ' : 'Branch'}
+                            </span>
+                          )}
                           {isOwnAdminShop && (
                             <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-burgundy-100 dark:bg-burgundy-950 text-burgundy-800 dark:text-burgundy-300">
-                              Admin Shop
+                              {isBranch ? 'Admin Branch' : 'Admin Shop'}
                             </span>
                           )}
                           {isCurrentlyViewing && !isOwnAdminShop && (

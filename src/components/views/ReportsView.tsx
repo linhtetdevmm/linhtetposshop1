@@ -24,8 +24,11 @@ interface SummaryRow {
 }
 
 export const ReportsView: React.FC = () => {
-  const { sales, expenses, shop, lang, darkMode, showToast } = usePos();
+  const { sales, expenses, shop, lang, darkMode, showToast, effectivePermissions } = usePos();
   const t = useT(lang);
+
+  const canViewCostProfit = effectivePermissions.viewCostAndProfit;
+  const canViewExpenses = effectivePermissions.viewExpenses || canViewCostProfit;
 
   const [mode, setMode] = useState<'monthly' | 'yearly'>('monthly');
 
@@ -92,28 +95,25 @@ export const ReportsView: React.FC = () => {
       t('period'),
       t('orderCount'),
       `${t('revenue')} (MMK)`,
-      `${t('cogs')} (MMK)`,
-      `${t('grossProfit')} (MMK)`,
-      `${t('expensesCol')} (MMK)`,
-      `${t('netProfitCol')} (MMK)`,
+      ...(canViewCostProfit ? [`${t('cogs')} (MMK)`, `${t('grossProfit')} (MMK)`] : []),
+      ...(canViewExpenses ? [`${t('expensesCol')} (MMK)`] : []),
+      ...(canViewCostProfit ? [`${t('netProfitCol')} (MMK)`] : []),
     ];
     const rows = summaryRows.map((r) => [
       r.period,
       r.orders,
       r.revenue,
-      r.cogs,
-      r.grossProfit,
-      r.expenses,
-      r.netProfit,
+      ...(canViewCostProfit ? [r.cogs, r.grossProfit] : []),
+      ...(canViewExpenses ? [r.expenses] : []),
+      ...(canViewCostProfit ? [r.netProfit] : []),
     ]);
     rows.push([
       'TOTAL',
       totals.orders,
       totals.revenue,
-      totals.cogs,
-      totals.grossProfit,
-      totals.expenses,
-      totals.netProfit,
+      ...(canViewCostProfit ? [totals.cogs, totals.grossProfit] : []),
+      ...(canViewExpenses ? [totals.expenses] : []),
+      ...(canViewCostProfit ? [totals.netProfit] : []),
     ]);
     const cleanShop = shop.shopName.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 24) || 'Shop';
     exportToCsv(
@@ -140,8 +140,7 @@ export const ReportsView: React.FC = () => {
       `${t('discount')} (MMK)`,
       `${t('grandTotal')} (MMK)`,
       t('paidAmount'),
-      `${t('cogs')} (MMK)`,
-      `${t('profit')} (MMK)`,
+      ...(canViewCostProfit ? [`${t('cogs')} (MMK)`, `${t('profit')} (MMK)`] : []),
     ];
     const rows = sales.map((s) => [
       s.voucherNo,
@@ -154,8 +153,7 @@ export const ReportsView: React.FC = () => {
       s.discount,
       s.total,
       s.paidAmount,
-      s.totalCost,
-      s.profit,
+      ...(canViewCostProfit ? [s.totalCost, s.profit] : []),
     ]);
     const cleanShop = shop.shopName.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 24) || 'Shop';
     exportToCsv(`${cleanShop}_Sales_Accounting_${getTodayISO()}.csv`, headers, rows);
@@ -252,8 +250,12 @@ export const ReportsView: React.FC = () => {
                 }}
               />
               <Bar dataKey="revenue" name={t('revenue')} fill={darkMode ? '#5c8eff' : '#1738b5'} radius={[4, 4, 0, 0]} maxBarSize={36} />
-              <Bar dataKey="netProfit" name={t('netProfitCol')} fill={darkMode ? '#4ade80' : '#2f7d4e'} radius={[4, 4, 0, 0]} maxBarSize={36} />
-              <Bar dataKey="expenses" name={t('expensesCol')} fill={darkMode ? '#fb923c' : '#d95d24'} radius={[4, 4, 0, 0]} maxBarSize={36} />
+              {canViewCostProfit && (
+                <Bar dataKey="netProfit" name={t('netProfitCol')} fill={darkMode ? '#4ade80' : '#2f7d4e'} radius={[4, 4, 0, 0]} maxBarSize={36} />
+              )}
+              {canViewExpenses && (
+                <Bar dataKey="expenses" name={t('expensesCol')} fill={darkMode ? '#fb923c' : '#d95d24'} radius={[4, 4, 0, 0]} maxBarSize={36} />
+              )}
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -268,10 +270,18 @@ export const ReportsView: React.FC = () => {
                 <th className="px-5 py-3 font-medium">{t('period')}</th>
                 <th className="px-4 py-3 font-medium text-right">{t('orderCount')}</th>
                 <th className="px-4 py-3 font-medium text-right">{t('revenue')}</th>
-                <th className="px-4 py-3 font-medium text-right">{t('cogs')}</th>
-                <th className="px-4 py-3 font-medium text-right">{t('grossProfit')}</th>
-                <th className="px-4 py-3 font-medium text-right">{t('expensesCol')}</th>
-                <th className="px-5 py-3 font-medium text-right">{t('netProfitCol')}</th>
+                {canViewCostProfit && (
+                  <>
+                    <th className="px-4 py-3 font-medium text-right">{t('cogs')}</th>
+                    <th className="px-4 py-3 font-medium text-right">{t('grossProfit')}</th>
+                  </>
+                )}
+                {canViewExpenses && (
+                  <th className="px-4 py-3 font-medium text-right">{t('expensesCol')}</th>
+                )}
+                {canViewCostProfit && (
+                  <th className="px-5 py-3 font-medium text-right">{t('netProfitCol')}</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-titanium-100 dark:divide-titanium-800">
@@ -286,24 +296,32 @@ export const ReportsView: React.FC = () => {
                   <td className="px-4 py-3 text-right font-mono-num font-medium text-titanium-900 dark:text-titanium-50">
                     {formatMMK(row.revenue)}
                   </td>
-                  <td className="px-4 py-3 text-right font-mono-num text-titanium-500 dark:text-titanium-400">
-                    {formatMMK(row.cogs)}
-                  </td>
-                  <td className="px-4 py-3 text-right font-mono-num text-burgundy-700 dark:text-burgundy-300">
-                    {formatMMK(row.grossProfit)}
-                  </td>
-                  <td className="px-4 py-3 text-right font-mono-num text-amber-700 dark:text-amber-400">
-                    {formatMMK(row.expenses)}
-                  </td>
-                  <td
-                    className={`px-5 py-3 text-right font-mono-num font-bold ${
-                      row.netProfit >= 0
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-red-700 dark:text-red-400'
-                    }`}
-                  >
-                    {formatMMK(row.netProfit)}
-                  </td>
+                  {canViewCostProfit && (
+                    <>
+                      <td className="px-4 py-3 text-right font-mono-num text-titanium-500 dark:text-titanium-400">
+                        {formatMMK(row.cogs)}
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono-num text-burgundy-700 dark:text-burgundy-300">
+                        {formatMMK(row.grossProfit)}
+                      </td>
+                    </>
+                  )}
+                  {canViewExpenses && (
+                    <td className="px-4 py-3 text-right font-mono-num text-amber-700 dark:text-amber-400">
+                      {formatMMK(row.expenses)}
+                    </td>
+                  )}
+                  {canViewCostProfit && (
+                    <td
+                      className={`px-5 py-3 text-right font-mono-num font-bold ${
+                        row.netProfit >= 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-700 dark:text-red-400'
+                      }`}
+                    >
+                      {formatMMK(row.netProfit)}
+                    </td>
+                  )}
                 </tr>
               ))}
               {summaryRows.length > 0 && (
@@ -311,16 +329,24 @@ export const ReportsView: React.FC = () => {
                   <td className="px-5 py-3">TOTAL</td>
                   <td className="px-4 py-3 text-right font-mono-num">{totals.orders}</td>
                   <td className="px-4 py-3 text-right font-mono-num">{formatMMK(totals.revenue)}</td>
-                  <td className="px-4 py-3 text-right font-mono-num">{formatMMK(totals.cogs)}</td>
-                  <td className="px-4 py-3 text-right font-mono-num text-burgundy-700 dark:text-burgundy-300">
-                    {formatMMK(totals.grossProfit)}
-                  </td>
-                  <td className="px-4 py-3 text-right font-mono-num text-amber-700 dark:text-amber-400">
-                    {formatMMK(totals.expenses)}
-                  </td>
-                  <td className="px-5 py-3 text-right font-mono-num text-emerald-700 dark:text-emerald-400">
-                    {formatMMK(totals.netProfit)}
-                  </td>
+                  {canViewCostProfit && (
+                    <>
+                      <td className="px-4 py-3 text-right font-mono-num">{formatMMK(totals.cogs)}</td>
+                      <td className="px-4 py-3 text-right font-mono-num text-burgundy-700 dark:text-burgundy-300">
+                        {formatMMK(totals.grossProfit)}
+                      </td>
+                    </>
+                  )}
+                  {canViewExpenses && (
+                    <td className="px-4 py-3 text-right font-mono-num text-amber-700 dark:text-amber-400">
+                      {formatMMK(totals.expenses)}
+                    </td>
+                  )}
+                  {canViewCostProfit && (
+                    <td className="px-5 py-3 text-right font-mono-num text-emerald-700 dark:text-emerald-400">
+                      {formatMMK(totals.netProfit)}
+                    </td>
+                  )}
                 </tr>
               )}
             </tbody>
@@ -338,7 +364,7 @@ export const ReportsView: React.FC = () => {
             : 'Download sales accounting CSV'
         }
         aria-label="Download CSV"
-        className="fixed bottom-6 right-6 z-40 inline-flex items-center gap-2 px-5 py-3.5 text-xs sm:text-sm font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-full shadow-lg hover:shadow-xl active:scale-95 transition-all"
+        className="fixed bottom-6 right-6 z-40 inline-flex items-center gap-2 px-5 py-3 text-xs sm:text-sm font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-xl shadow-lg hover:shadow-xl active:scale-95 transition-all"
       >
         <Download className="w-4 h-4 shrink-0" />
         <span>Download CSV</span>

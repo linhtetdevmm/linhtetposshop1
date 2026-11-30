@@ -6,8 +6,20 @@ import { useT } from '../../i18n/translations';
 import { formatMMK, getTodayISO } from '../../lib/format';
 
 export const DebtsView: React.FC = () => {
-  const { debts, lang, createDebt, updateDebt, recordDebtPayment, deleteDebt } = usePos();
+  const {
+    debts,
+    lang,
+    createDebt,
+    updateDebt,
+    recordDebtPayment,
+    deleteDebt,
+    effectivePermissions,
+  } = usePos();
   const t = useT(lang);
+
+  const canManage = effectivePermissions.manageDebtsAndExpenses;
+  const canDeleteRecords = effectivePermissions.deleteRecords;
+  const showActionsCol = canManage || canDeleteRecords;
 
   const [filterType, setFilterType] = useState<'all' | 'receivable' | 'payable'>('all');
   const [modalOpen, setModalOpen] = useState(false);
@@ -135,13 +147,15 @@ export const DebtsView: React.FC = () => {
             </button>
           ))}
         </div>
-        <button
-          onClick={openAdd}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-lg whitespace-nowrap transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          {t('addDebt')}
-        </button>
+        {canManage && (
+          <button
+            onClick={openAdd}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-lg whitespace-nowrap transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            {t('addDebt')}
+          </button>
+        )}
       </div>
 
       {/* Debts Table */}
@@ -156,7 +170,9 @@ export const DebtsView: React.FC = () => {
                 <th className="px-4 py-3 font-medium text-right">{t('totalAmount')}</th>
                 <th className="px-4 py-3 font-medium text-right">{t('paidAmount')}</th>
                 <th className="px-4 py-3 font-medium text-right">{t('remaining')}</th>
-                <th className="px-5 py-3 font-medium text-right">{t('actions')}</th>
+                {showActionsCol && (
+                  <th className="px-5 py-3 font-medium text-right">{t('actions')}</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-titanium-100 dark:divide-titanium-800">
@@ -197,39 +213,47 @@ export const DebtsView: React.FC = () => {
                   <td className="px-4 py-3 text-right font-mono-num font-bold text-titanium-900 dark:text-titanium-50 whitespace-nowrap">
                     {formatMMK(debt.remainingAmount)}
                   </td>
-                  <td className="px-5 py-3 text-right whitespace-nowrap">
-                    {debt.status !== 'settled' && (
-                      <button
-                        onClick={() => {
-                          setPayTarget(debt);
-                          setPayAmount(String(debt.remainingAmount));
-                        }}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline mr-3"
-                      >
-                        <Banknote className="w-3.5 h-3.5" />
-                        {t('recordPayment')}
-                      </button>
-                    )}
-                    <button
-                      onClick={() => openEdit(debt)}
-                      className="inline-flex items-center text-titanium-500 hover:text-burgundy-700 dark:hover:text-burgundy-300 mr-3"
-                      aria-label={t('edit')}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      onClick={() => deleteDebt(debt.id)}
-                      className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
-                      aria-label={t('delete')}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </td>
+                  {showActionsCol && (
+                    <td className="px-5 py-3 text-right whitespace-nowrap">
+                      {canManage && debt.status !== 'settled' && (
+                        <button
+                          onClick={() => {
+                            setPayTarget(debt);
+                            setPayAmount(String(debt.remainingAmount));
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline mr-3"
+                        >
+                          <Banknote className="w-3.5 h-3.5" />
+                          {t('recordPayment')}
+                        </button>
+                      )}
+                      {canManage && (
+                        <button
+                          onClick={() => openEdit(debt)}
+                          className={`inline-flex items-center text-titanium-500 hover:text-burgundy-700 dark:hover:text-burgundy-300 ${
+                            canDeleteRecords ? 'mr-3' : ''
+                          }`}
+                          aria-label={t('edit')}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {canDeleteRecords && (
+                        <button
+                          onClick={() => deleteDebt(debt.id)}
+                          className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
+                          aria-label={t('delete')}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-5 py-10 text-center text-titanium-500 dark:text-titanium-400">
+                  <td colSpan={showActionsCol ? 7 : 6} className="px-5 py-10 text-center text-titanium-500 dark:text-titanium-400">
                     No debt records found.
                   </td>
                 </tr>

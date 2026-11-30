@@ -62,9 +62,17 @@ service cloud.firestore {
       );
     }
 
+    function isOwnedShopId(shopId, uid) {
+      return uid is string
+        && uid.size() >= 1
+        && (
+          shopId == uid
+          || (shopId.split('__br_').size() == 2 && shopId.split('__br_')[0] == uid && shopId.split('__br_')[1].size() >= 1)
+        );
+    }
+
     function isShopOwner(shopId) {
       return isSignedIn()
-        && shopId == request.auth.uid
         && hasActiveLicense()
         && exists(/databases/$(database)/documents/shops/$(shopId))
         && get(/databases/$(database)/documents/shops/$(shopId)).data.ownerId == request.auth.uid;
@@ -119,9 +127,9 @@ service cloud.firestore {
 
     function isValidShop(data, shopId) {
       return data.keys().hasAll(['ownerId', 'shopName', 'currency', 'defaultMarginPercent', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'shopName', 'shopSubtitle', 'phone', 'address', 'receiptFooter', 'currency', 'defaultMarginPercent', 'telegramEnabled', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'shopName', 'shopSubtitle', 'phone', 'address', 'receiptFooter', 'currency', 'defaultMarginPercent', 'telegramEnabled', 'adminPinHash', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
-        && data.ownerId == shopId
+        && isOwnedShopId(shopId, data.ownerId)
         && (data.ownerId == request.auth.uid || isAdmin())
         && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
         && isOptString(data, 'shopSubtitle', 160)
@@ -131,6 +139,7 @@ service cloud.firestore {
         && data.currency == 'MMK'
         && data.defaultMarginPercent is number && data.defaultMarginPercent >= 0 && data.defaultMarginPercent <= 1000
         && (!('telegramEnabled' in data) || data.telegramEnabled is bool)
+        && isOptString(data, 'adminPinHash', 128)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -139,7 +148,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'sku', 'name', 'category', 'unit', 'costPrice', 'marginPercent', 'sellPrice', 'stock', 'minStock', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'sku', 'name', 'category', 'unit', 'costPrice', 'marginPercent', 'sellPrice', 'stock', 'minStock', 'imageUrl', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
-        && data.ownerId == shopId
+        && isOwnedShopId(shopId, data.ownerId)
         && (data.ownerId == request.auth.uid || isAdmin())
         && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 64
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
@@ -159,7 +168,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'voucherNo', 'date', 'paymentMethod', 'items', 'subtotal', 'discount', 'total', 'totalCost', 'profit', 'paidAmount', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'voucherNo', 'date', 'customerName', 'customerPhone', 'paymentMethod', 'items', 'subtotal', 'discount', 'total', 'totalCost', 'profit', 'paidAmount', 'note', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
-        && data.ownerId == shopId
+        && isOwnedShopId(shopId, data.ownerId)
         && (data.ownerId == request.auth.uid || isAdmin())
         && data.voucherNo is string && data.voucherNo.size() >= 1 && data.voucherNo.size() <= 48
         && isValidDateString(data.date)
@@ -182,7 +191,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'refNo', 'date', 'supplierName', 'items', 'totalAmount', 'paidAmount', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'refNo', 'date', 'supplierName', 'items', 'totalAmount', 'paidAmount', 'status', 'note', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
-        && data.ownerId == shopId
+        && isOwnedShopId(shopId, data.ownerId)
         && (data.ownerId == request.auth.uid || isAdmin())
         && data.refNo is string && data.refNo.size() >= 1 && data.refNo.size() <= 48
         && isValidDateString(data.date)
@@ -200,7 +209,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'productId', 'productName', 'type', 'quantity', 'previousStock', 'newStock', 'reason', 'date', 'createdAt'])
         && data.keys().hasOnly(['ownerId', 'productId', 'productName', 'type', 'quantity', 'previousStock', 'newStock', 'reason', 'date', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
-        && data.ownerId == shopId
+        && isOwnedShopId(shopId, data.ownerId)
         && (data.ownerId == request.auth.uid || isAdmin())
         && isValidId(data.productId)
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140
@@ -218,7 +227,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'type', 'partyName', 'totalAmount', 'paidAmount', 'remainingAmount', 'dueDate', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'type', 'partyName', 'phone', 'referenceNo', 'totalAmount', 'paidAmount', 'remainingAmount', 'dueDate', 'status', 'note', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
-        && data.ownerId == shopId
+        && isOwnedShopId(shopId, data.ownerId)
         && (data.ownerId == request.auth.uid || isAdmin())
         && data.type in ['receivable', 'payable']
         && data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 120
@@ -238,7 +247,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'date', 'category', 'title', 'amount', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'date', 'category', 'title', 'amount', 'note', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
-        && data.ownerId == shopId
+        && isOwnedShopId(shopId, data.ownerId)
         && (data.ownerId == request.auth.uid || isAdmin())
         && isValidDateString(data.date)
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 64
@@ -253,7 +262,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'voucherNo', 'date', 'customerName', 'address', 'courierName', 'deliveryFee', 'codAmount', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'voucherNo', 'date', 'customerName', 'phone', 'address', 'courierName', 'deliveryFee', 'codAmount', 'status', 'note', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
-        && data.ownerId == shopId
+        && isOwnedShopId(shopId, data.ownerId)
         && (data.ownerId == request.auth.uid || isAdmin())
         && data.voucherNo is string && data.voucherNo.size() >= 1 && data.voucherNo.size() <= 48
         && isValidDateString(data.date)
@@ -265,6 +274,59 @@ service cloud.firestore {
         && data.codAmount is number && data.codAmount >= 0
         && data.status in ['pending', 'dispatched', 'delivered', 'cancelled']
         && isOptString(data, 'note', 240)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffPermissions(perms) {
+      return perms is map
+        && perms.keys().hasAll([
+          'viewDashboard', 'usePos', 'viewProducts', 'useBarcodes',
+          'viewPurchases', 'viewStock', 'viewDebts', 'viewExpenses',
+          'viewDelivery', 'viewReports', 'switchBranches', 'viewSettings',
+          'viewCostAndProfit', 'manageProducts', 'deleteProducts', 'giveDiscounts',
+          'editOrDeleteSales', 'adjustStock', 'manageDebtsAndExpenses', 'deleteRecords'
+        ])
+        && perms.keys().hasOnly([
+          'viewDashboard', 'usePos', 'viewProducts', 'useBarcodes',
+          'viewPurchases', 'viewStock', 'viewDebts', 'viewExpenses',
+          'viewDelivery', 'viewReports', 'switchBranches', 'viewSettings',
+          'viewCostAndProfit', 'manageProducts', 'deleteProducts', 'giveDiscounts',
+          'editOrDeleteSales', 'adjustStock', 'manageDebtsAndExpenses', 'deleteRecords'
+        ])
+        && perms.viewDashboard is bool
+        && perms.usePos is bool
+        && perms.viewProducts is bool
+        && perms.useBarcodes is bool
+        && perms.viewPurchases is bool
+        && perms.viewStock is bool
+        && perms.viewDebts is bool
+        && perms.viewExpenses is bool
+        && perms.viewDelivery is bool
+        && perms.viewReports is bool
+        && perms.switchBranches is bool
+        && perms.viewSettings is bool
+        && perms.viewCostAndProfit is bool
+        && perms.manageProducts is bool
+        && perms.deleteProducts is bool
+        && perms.giveDiscounts is bool
+        && perms.editOrDeleteSales is bool
+        && perms.adjustStock is bool
+        && perms.manageDebtsAndExpenses is bool
+        && perms.deleteRecords is bool;
+    }
+
+    function isValidStaffMember(data, shopId) {
+      return data.keys().hasAll(['ownerId', 'name', 'position', 'active', 'permissions', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'position', 'pinHash', 'active', 'permissions', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isOwnedShopId(shopId, data.ownerId)
+        && (data.ownerId == request.auth.uid || isAdmin())
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.position is string && data.position.size() >= 1 && data.position.size() <= 80
+        && isOptString(data, 'pinHash', 128)
+        && data.active is bool
+        && isValidStaffPermissions(data.permissions)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -392,12 +454,12 @@ service cloud.firestore {
     // Root Shop Profile & Settings Collection
     // -------------------------------------------------------------------------
     match /shops/{shopId} {
-      allow get: if isSignedIn() && isValidId(shopId) && ((shopId == request.auth.uid && hasActiveLicense()) || isAdmin());
+      allow get: if isSignedIn() && isValidId(shopId) && (isAdmin() || (isOwnedShopId(shopId, request.auth.uid) && hasActiveLicense()));
       allow list: if isPrimaryAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
 
       allow create: if isVerified()
         && isValidId(shopId)
-        && (isAdmin() || (shopId == request.auth.uid && hasActiveLicense()))
+        && (isAdmin() || (isOwnedShopId(shopId, request.auth.uid) && hasActiveLicense()))
         && isValidShop(incoming(), shopId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -410,10 +472,12 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (shopId == request.auth.uid && hasActiveLicense() && incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'shopSubtitle', 'phone', 'address', 'receiptFooter', 'defaultMarginPercent', 'telegramEnabled', 'updatedAt']))
+          (isOwnedShopId(shopId, request.auth.uid) && hasActiveLicense() && incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'shopSubtitle', 'phone', 'address', 'receiptFooter', 'defaultMarginPercent', 'telegramEnabled', 'adminPinHash', 'updatedAt']))
         );
 
-      allow delete: if isAdmin() && isValidId(shopId);
+      allow delete: if isVerified()
+        && isValidId(shopId)
+        && (isAdmin() || (isOwnedShopId(shopId, request.auth.uid) && shopId != request.auth.uid && hasActiveLicense()));
 
       // -----------------------------------------------------------------------
       // Products Subcollection
@@ -623,6 +687,36 @@ service cloud.firestore {
           );
 
         allow delete: if isVerified() && isValidId(shopId) && isValidId(deliveryId) && (isShopOwner(shopId) || isAdmin());
+      }
+
+      // -----------------------------------------------------------------------
+      // Staff & Role Permissions Subcollection (Full Owner CRUD)
+      // -----------------------------------------------------------------------
+      match /staff/{staffId} {
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(staffId) && (isShopOwner(shopId) || isAdmin());
+        allow list: if isPrimaryAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+
+        allow create: if isVerified()
+          && isValidId(shopId)
+          && isValidId(staffId)
+          && isValidStaffMember(incoming(), shopId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isShopOwner(shopId) || isAdmin());
+
+        allow update: if isVerified()
+          && isValidId(shopId)
+          && isValidId(staffId)
+          && isValidStaffMember(incoming(), shopId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (isShopOwner(shopId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'position', 'pinHash', 'active', 'permissions', 'updatedAt']))
+          );
+
+        allow delete: if isVerified() && isValidId(shopId) && isValidId(staffId) && (isShopOwner(shopId) || isAdmin());
       }
     }
   }

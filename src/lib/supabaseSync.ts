@@ -9,11 +9,24 @@ import type {
   Product,
   Purchase,
   Sale,
+  ShopBranch,
   ShopSettings,
+  ShopStaffMember,
+  StaffPermissions,
   StockLog,
   UserLicense,
 } from '../types/pos';
+import { ADMIN_ALL_PERMISSIONS } from '../types/pos';
 import { resolveSubscriptionExpiryMs, timestampToMs } from './accessControl';
+
+export function normalizeStaffPermissions(raw: unknown): StaffPermissions {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const result = { ...ADMIN_ALL_PERMISSIONS };
+  (Object.keys(ADMIN_ALL_PERMISSIONS) as (keyof StaffPermissions)[]).forEach((key) => {
+    result[key] = typeof src[key] === 'boolean' ? (src[key] as boolean) : false;
+  });
+  return result;
+}
 
 declare const __SHWEPOS_SUPABASE_URL__: string | undefined;
 declare const __SHWEPOS_SUPABASE_ANON_KEY__: string | undefined;
@@ -460,6 +473,7 @@ export async function fetchSupabaseAdminData(): Promise<{
       telegramEnabled: Boolean(r.telegram_enabled),
       telegramBotToken: typeof r.telegram_bot_token === 'string' ? r.telegram_bot_token : '',
       telegramChatId: typeof r.telegram_chat_id === 'string' ? r.telegram_chat_id : '',
+      adminPinHash: typeof r.admin_pin_hash === 'string' ? r.admin_pin_hash : '',
     })),
   };
 }
@@ -782,15 +796,25 @@ export async function upsertSupabaseShop(
     telegram_enabled: Boolean(shop.telegramEnabled),
     updated_at: new Date().toISOString(),
   };
-  const withTg = {
+  const withExtras = {
     ...baseRow,
     telegram_bot_token: (shop.telegramBotToken || '').trim(),
     telegram_chat_id: (shop.telegramChatId || '').trim(),
+    admin_pin_hash: (shop.adminPinHash || '').trim(),
   };
-  let { error } = await supabase.from('pos_shops').upsert(withTg);
-  if (error && /telegram_(bot_token|chat_id)|PGRST204/i.test(error.message)) {
-    const retry = await supabase.from('pos_shops').upsert(baseRow);
-    error = retry.error;
+  let { error } = await supabase.from('pos_shops').upsert(withExtras);
+  if (error && /admin_pin_hash|telegram_(bot_token|chat_id)|PGRST204/i.test(error.message)) {
+    const withTgOnly = {
+      ...baseRow,
+      telegram_bot_token: (shop.telegramBotToken || '').trim(),
+      telegram_chat_id: (shop.telegramChatId || '').trim(),
+    };
+    const retryTg = await supabase.from('pos_shops').upsert(withTgOnly);
+    error = retryTg.error;
+    if (error && /telegram_(bot_token|chat_id)|PGRST204/i.test(error.message)) {
+      const retryBase = await supabase.from('pos_shops').upsert(baseRow);
+      error = retryBase.error;
+    }
   }
   return error ? { ok: false, error: error.message } : { ok: true };
 }
@@ -1010,6 +1034,80 @@ export async function deleteSupabaseDelivery(id: string): Promise<{ ok: boolean;
   if (!supabase) return { ok: false, error: 'Supabase not configured.' };
   const { error } = await supabase.from('pos_deliveries').delete().eq('id', id);
   return error ? { ok: false, error: error.message } : { ok: true };
+}
+
+function isMissingStaffTableError(message: string): boolean {
+  return /42P01|PGRST205|pos_staff|does not exist|schema cache/i.test(message);
+}
+
+export async function fetchSupabaseStaff(
+  ownerId: string
+): Promise<{ ok: boolean; staff: ShopStaffMember[]; tableMissing?: boolean; error?: string }> {
+  const supabase = getClientSupabase();
+  if (!supabase) return { ok: false, staff: [], error: 'Supabase not configured.' };
+  const { data, error } = await supabase
+    .from('pos_staff')
+    .select('*')
+    .eq('owner_id', ownerId)
+    .order('updated_at', { ascending: false });
+  if (error) {
+    if (isMissingStaffTableError(error.message)) {
+      return { ok: true, staff: [], tableMissing: true };
+    }
+    return { ok: false, staff: [], error: error.message };
+  }
+  const staff: ShopStaffMember[] = (data || []).map((r) => ({
+    id: String(r.id),
+    ownerId: String(r.owner_id || ownerId),
+    name: String(r.name || ''),
+    position: String(r.position || ''),
+    pinHash: typeof r.pin_hash === 'string' ? r.pin_hash : '',
+    active: r.active !== false,
+    permissions: normalizeStaffPermissions(r.permissions),
+    createdAt: r.updated_at,
+    updatedAt: r.updated_at,
+  }));
+  return { ok: true, staff };
+}
+
+export async function upsertSupabaseStaff(
+  ownerId: string,
+  member: ShopStaffMember
+): Promise<{ ok: boolean; tableMissing?: boolean; error?: string }> {
+  const supabase = getClientSupabase();
+  if (!supabase) return { ok: false, error: 'Supabase not configured.' };
+  const { error } = await supabase.from('pos_staff').upsert({
+    id: String(member.id),
+    owner_id: ownerId,
+    name: String(member.name || ''),
+    position: String(member.position || ''),
+    pin_hash: String(member.pinHash || ''),
+    active: Boolean(member.active),
+    permissions: member.permissions,
+    updated_at: new Date().toISOString(),
+  });
+  if (error) {
+    if (isMissingStaffTableError(error.message)) {
+      return { ok: true, tableMissing: true };
+    }
+    return { ok: false, error: error.message };
+  }
+  return { ok: true };
+}
+
+export async function deleteSupabaseStaff(
+  id: string
+): Promise<{ ok: boolean; tableMissing?: boolean; error?: string }> {
+  const supabase = getClientSupabase();
+  if (!supabase) return { ok: false, error: 'Supabase not configured.' };
+  const { error } = await supabase.from('pos_staff').delete().eq('id', id);
+  if (error) {
+    if (isMissingStaffTableError(error.message)) {
+      return { ok: true, tableMissing: true };
+    }
+    return { ok: false, error: error.message };
+  }
+  return { ok: true };
 }
 
 // ---------- Bulk Push / Pull Helpers ----------
@@ -1248,6 +1346,10 @@ export async function pullPosDataDirectFromSupabase(
               typeof shopRes.data.telegram_chat_id === 'string'
                 ? shopRes.data.telegram_chat_id
                 : '',
+            adminPinHash:
+              typeof shopRes.data.admin_pin_hash === 'string'
+                ? shopRes.data.admin_pin_hash
+                : '',
           }
         : (null as unknown as PosBackupPayload['shop']),
       products: (prodRes.data || []).map((r) => ({
@@ -1362,3 +1464,114 @@ export async function pullPosDataDirectFromSupabase(
     };
   }
 }
+
+export async function fetchSupabaseUserBranches(
+  ownerUid: string
+): Promise<{ ok: boolean; branches: ShopBranch[]; error?: string }> {
+  const supabase = getClientSupabase();
+  if (!supabase) return { ok: false, branches: [], error: 'Supabase not configured.' };
+
+  const safeUid = ownerUid.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeUid) return { ok: false, branches: [], error: 'Invalid owner UID.' };
+
+  try {
+    const { data, error } = await supabase
+      .from('pos_shops')
+      .select('*')
+      .or(`owner_id.eq.${safeUid},owner_id.like.${safeUid}__br_%`)
+      .order('updated_at', { ascending: false });
+
+    if (!error && Array.isArray(data)) {
+      const branches: ShopBranch[] = data.map((r) => ({
+        shopId: String(r.owner_id),
+        ownerId: ownerUid,
+        shopName: String(r.shop_name || 'Lin Pos System Shop'),
+        shopSubtitle: String(r.shop_subtitle || ''),
+        phone: String(r.phone || ''),
+        address: String(r.address || ''),
+        defaultMarginPercent: Number(r.default_margin_percent ?? 20),
+        isMain: String(r.owner_id) === ownerUid,
+      }));
+      return { ok: true, branches };
+    }
+  } catch {
+    // Fall back to /api/supabase/pull below
+  }
+
+  try {
+    const { data: sess } = await supabase.auth.getSession();
+    const token = sess.session?.access_token || '';
+    if (!token) return { ok: false, branches: [], error: 'Not authenticated.' };
+    const resp = await fetch('/api/supabase/pull', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: 'list_branches', ownerId: ownerUid }),
+    });
+    const contentType = resp.headers.get('content-type') || '';
+    if (resp.ok && contentType.includes('application/json')) {
+      const json = (await resp.json()) as { ok?: boolean; branches?: ShopBranch[]; error?: string };
+      if (json.ok && Array.isArray(json.branches)) {
+        return { ok: true, branches: json.branches };
+      }
+      return { ok: false, branches: [], error: json.error };
+    }
+  } catch {
+    // Ignore
+  }
+
+  return { ok: false, branches: [], error: 'Unable to fetch branches.' };
+}
+
+export async function deleteSupabaseBranch(
+  branchShopId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const supabase = getClientSupabase();
+  if (!supabase) return { ok: false, error: 'Supabase not configured.' };
+  if (!branchShopId.includes('__br_')) {
+    return { ok: false, error: 'Main shop cannot be deleted.' };
+  }
+
+  try {
+    await Promise.all([
+      supabase.from('pos_products').delete().eq('owner_id', branchShopId),
+      supabase.from('pos_sales').delete().eq('owner_id', branchShopId),
+      supabase.from('pos_purchases').delete().eq('owner_id', branchShopId),
+      supabase.from('pos_stock_logs').delete().eq('owner_id', branchShopId),
+      supabase.from('pos_debts').delete().eq('owner_id', branchShopId),
+      supabase.from('pos_expenses').delete().eq('owner_id', branchShopId),
+      supabase.from('pos_deliveries').delete().eq('owner_id', branchShopId),
+      supabase.from('pos_staff').delete().eq('owner_id', branchShopId),
+    ]);
+    const { error } = await supabase.from('pos_shops').delete().eq('owner_id', branchShopId);
+    if (!error) return { ok: true };
+  } catch {
+    // Fall back to /api/supabase/sync
+  }
+
+  try {
+    const { data: sess } = await supabase.auth.getSession();
+    const token = sess.session?.access_token || '';
+    if (!token) return { ok: false, error: 'Not authenticated.' };
+    const resp = await fetch('/api/supabase/sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: 'delete_branch', ownerId: branchShopId }),
+    });
+    const contentType = resp.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const json = (await resp.json()) as { ok?: boolean; error?: string };
+      return json.ok ? { ok: true } : { ok: false, error: json.error || 'Delete branch failed.' };
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Delete branch failed.' };
+  }
+
+  return { ok: false, error: 'Delete branch failed.' };
+}
+

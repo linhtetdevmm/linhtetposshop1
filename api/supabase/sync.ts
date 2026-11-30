@@ -57,8 +57,9 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   }
 
   const body = parseBody(req.body);
-  const { ownerId, shop, products, sales, purchases, stockLogs, debts, expenses, deliveries } =
+  const { action, ownerId, shop, products, sales, purchases, stockLogs, debts, expenses, deliveries } =
     body as {
+      action?: unknown;
       ownerId?: unknown;
       shop?: Record<string, unknown>;
       products?: Record<string, unknown>[];
@@ -91,8 +92,27 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       return res.status(401).json({ ok: false, error: 'Invalid or expired session.' });
     }
     const isAdminCaller = (caller.email || '').trim().toLowerCase() === 'loveking20178@gmail.com';
-    if (caller.id !== ownerId && !isAdminCaller) {
+    const isOwnerShop = ownerId === caller.id || ownerId.startsWith(`${caller.id}__br_`);
+    if (!isOwnerShop && !isAdminCaller) {
       return res.status(403).json({ ok: false, error: 'Access denied for this shop.' });
+    }
+
+    if (action === 'delete_branch') {
+      if (!ownerId.includes('__br_')) {
+        return res.status(400).json({ ok: false, error: 'Main shop cannot be deleted.' });
+      }
+      await Promise.all([
+        supabase.from('pos_products').delete().eq('owner_id', ownerId),
+        supabase.from('pos_sales').delete().eq('owner_id', ownerId),
+        supabase.from('pos_purchases').delete().eq('owner_id', ownerId),
+        supabase.from('pos_stock_logs').delete().eq('owner_id', ownerId),
+        supabase.from('pos_debts').delete().eq('owner_id', ownerId),
+        supabase.from('pos_expenses').delete().eq('owner_id', ownerId),
+        supabase.from('pos_deliveries').delete().eq('owner_id', ownerId),
+      ]);
+      const { error: delShopErr } = await supabase.from('pos_shops').delete().eq('owner_id', ownerId);
+      if (delShopErr) throw new Error(`pos_shops: ${delShopErr.message}`);
+      return res.status(200).json({ ok: true });
     }
 
     if (shop) {

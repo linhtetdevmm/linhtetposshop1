@@ -33,8 +33,14 @@ import {
   signOutUser,
 } from '../lib/firebase';
 import {
+  ADMIN_ALL_PERMISSIONS,
+  RESTRICTED_FALLBACK_PERMISSIONS,
   clampNumber,
   clampString,
+  createBranchShopId,
+  getShopOwnerUid,
+  isBranchShopId,
+  isOwnedShopId,
   sanitizeDate,
   sanitizeId,
   type AccessGateStatus,
@@ -45,6 +51,7 @@ import {
   type DeliveryStatus,
   type Expense,
   type Language,
+  type OperatorRole,
   type PaymentMethod,
   type PosBackupPayload,
   type Product,
@@ -52,7 +59,10 @@ import {
   type PurchaseItem,
   type Sale,
   type SaleItem,
+  type ShopBranch,
   type ShopSettings,
+  type ShopStaffMember,
+  type StaffPermissions,
   type StockLog,
   type UserLicense,
 } from '../types/pos';
@@ -66,24 +76,31 @@ import {
 import {
   getOrCreateDeviceId,
   getRemainingDays,
+  hashPin,
   isPrimaryAdminEmail,
   normalizePassCode,
   resolveSubscriptionExpiryMs,
   timestampToMs,
+  verifyPinHash,
 } from '../lib/accessControl';
 import { sanitizeProductImageUrl } from '../lib/imageUtils';
 import {
   checkClientSupabaseHealth,
+  deleteSupabaseBranch,
   deleteSupabaseDebt,
   deleteSupabaseDelivery,
   deleteSupabaseExpense,
   deleteSupabaseProduct,
   deleteSupabasePurchase,
   deleteSupabaseSale,
+  deleteSupabaseStaff,
   deleteSupabaseStockLog,
+  fetchSupabaseStaff,
+  fetchSupabaseUserBranches,
   fetchSupabaseUserLicense,
   getClientSupabase,
   isClientSupabaseConfigured,
+  normalizeStaffPermissions,
   onSupabaseAuthChange,
   pullPosDataDirectFromSupabase,
   pushPosDataDirectToSupabase,
@@ -99,10 +116,12 @@ import {
   upsertSupabasePurchase,
   upsertSupabaseSale,
   upsertSupabaseShop,
+  upsertSupabaseStaff,
   upsertSupabaseStockLog,
 } from '../lib/supabaseSync';
 
 const LOCAL_STORAGE_KEY = 'shwepos_local_state_v1';
+const LOCAL_BRANCHES_KEY = 'shwepos_local_branches_v1';
 
 interface IntegrationStatus {
   telegramConfigured: boolean;
@@ -142,6 +161,27 @@ interface PosContextValue {
   subscriptionDaysRemaining: number | null;
   refreshSubscriptionStatus: () => Promise<boolean>;
   activeShopId: string;
+  branches: ShopBranch[];
+  selectBranch: (shopId: string) => void;
+  createBranch: (input: {
+    shopName: string;
+    shopSubtitle?: string;
+    phone?: string;
+    address?: string;
+    defaultMarginPercent?: number;
+    copyProducts?: boolean;
+  }) => Promise<string | null>;
+  updateBranchInfo: (
+    shopId: string,
+    updates: {
+      shopName: string;
+      shopSubtitle?: string;
+      phone?: string;
+      address?: string;
+      defaultMarginPercent?: number;
+    }
+  ) => Promise<boolean>;
+  deleteBranch: (shopId: string) => Promise<boolean>;
   adminTargetShopId: string | null;
   adminTargetShopLabel: string;
   adminSelectShop: (shopId: string | null, label?: string) => void;
@@ -167,6 +207,29 @@ interface PosContextValue {
   debts: Debt[];
   expenses: Expense[];
   deliveries: Delivery[];
+
+  // Staff Roles & Granular Permissions
+  staffMembers: ShopStaffMember[];
+  activeRole: OperatorRole;
+  activeStaff: ShopStaffMember | null;
+  effectivePermissions: StaffPermissions;
+  hasAdminPin: boolean;
+  setAdminPin: (pin: string) => Promise<boolean>;
+  switchToStaff: (staffId: string, pin?: string) => Promise<{ ok: boolean; error?: string }>;
+  switchToAdmin: (pin?: string, emergencyOverride?: boolean) => Promise<{ ok: boolean; error?: string }>;
+  saveStaffMember: (
+    input: {
+      name: string;
+      position: string;
+      pin?: string;
+      clearPin?: boolean;
+      active: boolean;
+      permissions: StaffPermissions;
+    },
+    existingId?: string
+  ) => Promise<boolean>;
+  deleteStaffMember: (id: string) => Promise<boolean>;
+  toggleStaffActive: (id: string) => Promise<boolean>;
 
   // Auth Actions
   loginWithSupabase: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
@@ -348,9 +411,114 @@ function saveShopTelegramPrefs(uid: string, prefs: StoredTelegramPrefs) {
   }
 }
 
-function loadLocalData() {
+function loadShopAdminPinHash(uid: string): string {
   try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+    return localStorage.getItem(`shwepos_admin_pin_${uid}`) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveShopAdminPinHash(uid: string, pinHash: string) {
+  try {
+    if (pinHash) {
+      localStorage.setItem(`shwepos_admin_pin_${uid}`, pinHash);
+    } else {
+      localStorage.removeItem(`shwepos_admin_pin_${uid}`);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadLocalStaffMembers(uid: string): ShopStaffMember[] {
+  try {
+    const raw = localStorage.getItem(`shwepos_staff_local_${uid}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((item: Record<string, unknown>) => ({
+      id: String(item.id || ''),
+      ownerId: String(item.ownerId || uid),
+      name: String(item.name || ''),
+      position: String(item.position || ''),
+      pinHash: typeof item.pinHash === 'string' ? item.pinHash : '',
+      active: item.active !== false,
+      permissions: normalizeStaffPermissions(item.permissions),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalStaffMembers(uid: string, list: ShopStaffMember[]) {
+  try {
+    localStorage.setItem(`shwepos_staff_local_${uid}`, JSON.stringify(list));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+interface StoredOperatorState {
+  role: OperatorRole;
+  staffId: string | null;
+}
+
+function loadStoredOperator(uid: string): StoredOperatorState {
+  try {
+    const raw = localStorage.getItem(`shwepos_active_operator_${uid}`);
+    if (!raw) return { role: 'admin', staffId: null };
+    const parsed = JSON.parse(raw) as Partial<StoredOperatorState>;
+    if (parsed.role === 'staff') {
+      return {
+        role: 'staff',
+        staffId: typeof parsed.staffId === 'string' && parsed.staffId ? parsed.staffId : null,
+      };
+    }
+  } catch {
+    // Ignore
+  }
+  return { role: 'admin', staffId: null };
+}
+
+function saveStoredOperator(uid: string, state: StoredOperatorState) {
+  try {
+    localStorage.setItem(`shwepos_active_operator_${uid}`, JSON.stringify(state));
+  } catch {
+    // Ignore
+  }
+}
+
+function getLocalStorageKeyForShop(shopId: string): string {
+  return shopId === 'local_demo' ? LOCAL_STORAGE_KEY : `${LOCAL_STORAGE_KEY}__${shopId}`;
+}
+
+function createEmptyLocalDataset(shopId: string, shopName = 'Lin Pos Branch'): ReturnType<typeof createSeedDataset> {
+  return {
+    shop: {
+      ownerId: shopId,
+      shopName,
+      shopSubtitle: 'POS & Inventory Management',
+      phone: '',
+      address: '',
+      receiptFooter: 'ဝယ်ယူအားပေးမှုအတွက် အထူးကျေးဇူးတင်ပါသည်။',
+      currency: 'MMK',
+      defaultMarginPercent: 25,
+      telegramEnabled: false,
+    },
+    products: [],
+    sales: [],
+    purchases: [],
+    stockLogs: [],
+    debts: [],
+    expenses: [],
+    deliveries: [],
+  };
+}
+
+function loadLocalData(shopId = 'local_demo') {
+  try {
+    const raw = localStorage.getItem(getLocalStorageKeyForShop(shopId));
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && parsed.shop && Array.isArray(parsed.products)) {
@@ -358,9 +526,58 @@ function loadLocalData() {
       }
     }
   } catch {
-    // Fallback to seed data
+    // Fallback
   }
-  return createSeedDataset('local_demo');
+  return shopId === 'local_demo' ? createSeedDataset('local_demo') : createEmptyLocalDataset(shopId);
+}
+
+function loadLocalBranches(): ShopBranch[] {
+  const mainData = loadLocalData('local_demo');
+  const mainBranch: ShopBranch = {
+    shopId: 'local_demo',
+    ownerId: 'local_demo',
+    shopName: mainData.shop.shopName || 'Shwe Yaung Retail',
+    shopSubtitle: mainData.shop.shopSubtitle || '',
+    phone: mainData.shop.phone || '',
+    address: mainData.shop.address || '',
+    defaultMarginPercent: Number(mainData.shop.defaultMarginPercent ?? 25),
+    isMain: true,
+  };
+  try {
+    const raw = localStorage.getItem(LOCAL_BRANCHES_KEY);
+    if (!raw) return [mainBranch];
+    const parsed = JSON.parse(raw) as ShopBranch[];
+    if (!Array.isArray(parsed)) return [mainBranch];
+    const extras = parsed.filter((b) => b && isBranchShopId(b.shopId) && b.ownerId === 'local_demo');
+    return [mainBranch, ...extras.map((b) => ({ ...b, isMain: false }))];
+  } catch {
+    return [mainBranch];
+  }
+}
+
+function saveLocalBranches(list: ShopBranch[]) {
+  try {
+    localStorage.setItem(LOCAL_BRANCHES_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function readStoredActiveBranch(ownerUid: string): string {
+  try {
+    const raw = localStorage.getItem(`shwepos_active_branch_${ownerUid}`);
+    if (raw && isOwnedShopId(raw, ownerUid)) return raw;
+  } catch {
+    // Ignore storage errors
+  }
+  return ownerUid;
+}
+
+function sortBranchesList(list: ShopBranch[]): ShopBranch[] {
+  return [...list].sort((a, b) => {
+    if (a.isMain !== b.isMain) return a.isMain ? -1 : 1;
+    return a.shopName.localeCompare(b.shopName);
+  });
 }
 
 export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -398,7 +615,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
-  const initialLocal = useMemo(() => loadLocalData(), []);
+  const initialBranchId = useMemo(() => readStoredActiveBranch('local_demo'), []);
+  const initialLocal = useMemo(() => loadLocalData(initialBranchId), [initialBranchId]);
   const [shop, setShop] = useState<ShopSettings>(initialLocal.shop);
   const [products, setProducts] = useState<Product[]>(initialLocal.products);
   const [sales, setSales] = useState<Sale[]>(initialLocal.sales);
@@ -407,6 +625,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [debts, setDebts] = useState<Debt[]>(initialLocal.debts);
   const [expenses, setExpenses] = useState<Expense[]>(initialLocal.expenses);
   const [deliveries, setDeliveries] = useState<Delivery[]>(initialLocal.deliveries);
+  const [staffMembers, setStaffMembers] = useState<ShopStaffMember[]>(() =>
+    loadLocalStaffMembers(initialBranchId)
+  );
+  const [operatorState, setOperatorState] = useState<StoredOperatorState>(() =>
+    loadStoredOperator(initialBranchId)
+  );
+  const [branches, setBranches] = useState<ShopBranch[]>(() => loadLocalBranches());
+  const [selectedBranchId, setSelectedBranchId] = useState<string>(initialBranchId);
 
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -422,9 +648,39 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [adminTargetShopLabel, setAdminTargetShopLabel] = useState<string>('');
   const deviceId = useMemo(() => getOrCreateDeviceId(), []);
 
+  const baseOwnerUid = user?.uid || 'local_demo';
   const isAdmin = Boolean(user && (isPrimaryAdminEmail(user.email) || isSecondaryAdmin));
-  const activeShopId = isAdmin && adminTargetShopId ? adminTargetShopId : user?.uid || 'local_demo';
+  const resolvedUserBranchId =
+    selectedBranchId && isOwnedShopId(selectedBranchId, baseOwnerUid)
+      ? selectedBranchId
+      : baseOwnerUid;
+  const activeShopId =
+    isAdmin && adminTargetShopId ? adminTargetShopId : resolvedUserBranchId;
   const isCloudMode = Boolean(authReady && user);
+
+  useEffect(() => {
+    setOperatorState(loadStoredOperator(activeShopId));
+  }, [activeShopId]);
+
+  const activeRole: OperatorRole = operatorState.role === 'staff' ? 'staff' : 'admin';
+
+  const activeStaff: ShopStaffMember | null = useMemo(() => {
+    if (activeRole !== 'staff' || !operatorState.staffId) return null;
+    const found = staffMembers.find((s) => s.id === operatorState.staffId);
+    return found && found.active ? found : null;
+  }, [activeRole, operatorState.staffId, staffMembers]);
+
+  const effectivePermissions: StaffPermissions = useMemo(() => {
+    if (activeRole === 'admin') return ADMIN_ALL_PERMISSIONS;
+    if (activeStaff) return activeStaff.permissions;
+    return RESTRICTED_FALLBACK_PERMISSIONS;
+  }, [activeRole, activeStaff]);
+
+  const effectiveAdminPinHash = useMemo(() => {
+    return (shop.adminPinHash || '').trim() || loadShopAdminPinHash(activeShopId);
+  }, [shop.adminPinHash, activeShopId]);
+
+  const hasAdminPin = Boolean(effectiveAdminPinHash);
 
   const adminSelectShop = useCallback(
     (shopId: string | null, label = '') => {
@@ -434,6 +690,37 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAdminTargetShopLabel(label);
     },
     [isAdmin]
+  );
+
+  const selectBranch = useCallback(
+    (shopId: string) => {
+      if (!isOwnedShopId(shopId, baseOwnerUid)) return;
+      if (activeRole === 'staff' && !effectivePermissions.switchBranches) {
+        return;
+      }
+      shopDocReadyRef.current = null;
+      try {
+        localStorage.setItem(`shwepos_active_branch_${baseOwnerUid}`, shopId);
+      } catch {
+        // Ignore storage errors
+      }
+      setAdminTargetShopId(null);
+      setAdminTargetShopLabel('');
+      setSelectedBranchId(shopId);
+      if (!user) {
+        const local = loadLocalData(shopId);
+        setShop(local.shop);
+        setProducts(local.products);
+        setSales(local.sales);
+        setPurchases(local.purchases);
+        setStockLogs(local.stockLogs);
+        setDebts(local.debts);
+        setExpenses(local.expenses);
+        setDeliveries(local.deliveries);
+        setStaffMembers(loadLocalStaffMembers(shopId));
+      }
+    },
+    [baseOwnerUid, user, activeRole, effectivePermissions.switchBranches]
   );
 
   // Periodic 30-second clock tick + tab focus check so expired subscriptions lock immediately
@@ -642,9 +929,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Persist local demo state when not signed in
   useEffect(() => {
     if (!authReady || user) return;
+    if (!isOwnedShopId(activeShopId, 'local_demo')) return;
     try {
       localStorage.setItem(
-        LOCAL_STORAGE_KEY,
+        getLocalStorageKeyForShop(activeShopId),
         JSON.stringify({
           shop,
           products,
@@ -656,21 +944,41 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           deliveries,
         })
       );
+      setBranches((prev) => {
+        const idx = prev.findIndex((b) => b.shopId === activeShopId);
+        const updatedEntry: ShopBranch = {
+          shopId: activeShopId,
+          ownerId: 'local_demo',
+          shopName: shop.shopName || 'Lin Pos Shop',
+          shopSubtitle: shop.shopSubtitle || '',
+          phone: shop.phone || '',
+          address: shop.address || '',
+          defaultMarginPercent: Number(shop.defaultMarginPercent ?? 25),
+          isMain: activeShopId === 'local_demo',
+        };
+        const next =
+          idx >= 0
+            ? prev.map((b, i) => (i === idx ? updatedEntry : b))
+            : sortBranchesList([...prev, updatedEntry]);
+        saveLocalBranches(next);
+        return next;
+      });
     } catch {
       // Ignore quota errors
     }
-  }, [authReady, user, shop, products, sales, purchases, stockLogs, debts, expenses, deliveries]);
+  }, [authReady, user, activeShopId, shop, products, sales, purchases, stockLogs, debts, expenses, deliveries]);
 
   // Ensure root /shops/{uid} document exists before subcollection writes (Master Gate invariant)
   const ensureShopDoc = useCallback(async (uid: string, displayName?: string | null) => {
     if (shopDocReadyRef.current === uid) return;
+    const ownerUid = getShopOwnerUid(uid);
     const shopPath = `shops/${uid}`;
     const ref = doc(db, 'shops', uid);
     try {
       const snap = await getDoc(ref);
       if (!snap.exists()) {
         await setDoc(ref, {
-          ownerId: uid,
+          ownerId: ownerUid,
           shopName: clampString(displayName ? `${displayName}'s Shop` : 'Shwe Yaung Retail', 120),
           shopSubtitle: 'POS & Inventory Management',
           phone: '',
@@ -717,6 +1025,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Reset shop/license state when user logs out or switches account
   useEffect(() => {
     if (!authReady) return;
+    const ownerKey = user?.uid || 'local_demo';
+    const nextBranch = readStoredActiveBranch(ownerKey);
+    setSelectedBranchId(nextBranch);
     if (!user) {
       shopDocReadyRef.current = null;
       autoClaimAttemptedRef.current = null;
@@ -726,7 +1037,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setLicenseReady(true);
       setAdminTargetShopId(null);
       setAdminTargetShopLabel('');
-      const local = loadLocalData();
+      setBranches(loadLocalBranches());
+      const local = loadLocalData(nextBranch);
       setShop(local.shop);
       setProducts(local.products);
       setSales(local.sales);
@@ -735,6 +1047,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setDebts(local.debts);
       setExpenses(local.expenses);
       setDeliveries(local.deliveries);
+      setStaffMembers(loadLocalStaffMembers(nextBranch));
     } else {
       setLicenseReady(false);
     }
@@ -1267,11 +1580,71 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [authReady, user, isAdmin, licenseReady, activeLicense, redeemAccessPass]);
 
+  // Load/watch all shops & branches owned by the signed-in user
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      setBranches(loadLocalBranches());
+      return;
+    }
+    if (accessStatus !== 'granted') return;
+
+    const ownerUid = user.uid;
+    if (user.provider === 'supabase') {
+      let active = true;
+      fetchSupabaseUserBranches(ownerUid).then((res) => {
+        if (!active) return;
+        const list = res.ok ? [...res.branches] : [];
+        if (!list.some((b) => b.shopId === ownerUid)) {
+          list.unshift({
+            shopId: ownerUid,
+            ownerId: ownerUid,
+            shopName: activeShopId === ownerUid ? shop.shopName : user.displayName ? `${user.displayName}'s Shop` : 'Main Shop',
+            shopSubtitle: activeShopId === ownerUid ? shop.shopSubtitle : 'POS & Inventory Management',
+            phone: activeShopId === ownerUid ? shop.phone : '',
+            address: activeShopId === ownerUid ? shop.address : '',
+            defaultMarginPercent: activeShopId === ownerUid ? shop.defaultMarginPercent : 25,
+            isMain: true,
+          });
+        }
+        setBranches(sortBranchesList(list));
+      });
+      return () => {
+        active = false;
+      };
+    }
+
+    const q = query(collection(db, 'shops'), where('ownerId', '==', ownerUid));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list: ShopBranch[] = snap.docs.map((d) => {
+          const data = d.data() as ShopSettings;
+          return {
+            shopId: d.id,
+            ownerId: ownerUid,
+            shopName: String(data.shopName || 'Lin Pos System Shop'),
+            shopSubtitle: String(data.shopSubtitle || ''),
+            phone: String(data.phone || ''),
+            address: String(data.address || ''),
+            defaultMarginPercent: Number(data.defaultMarginPercent ?? 25),
+            isMain: d.id === ownerUid,
+          };
+        });
+        setBranches(sortBranchesList(list));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'shops')
+    );
+
+    return () => unsub();
+  }, [authReady, user, accessStatus]);
+
   // Cloud POS data loader (Supabase PostgreSQL OR Firestore real-time listeners)
   useEffect(() => {
     if (!authReady || !user || accessStatus !== 'granted') return;
     let active = true;
     const uid = activeShopId;
+    const ownerUid = getShopOwnerUid(uid);
     setLoadingData(true);
 
     if (user.provider === 'supabase') {
@@ -1307,13 +1680,33 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           if (!active) return;
           const localTg = loadShopTelegramPrefs(uid);
+          const remotePin = (shopData.adminPinHash || '').trim();
+          if (remotePin) saveShopAdminPinHash(uid, remotePin);
           const mergedShop: ShopSettings = {
             ...shopData,
             telegramBotToken: shopData.telegramBotToken?.trim() || localTg?.botToken || '',
             telegramChatId: shopData.telegramChatId?.trim() || localTg?.chatId || '',
             telegramEnabled: shopData.telegramEnabled || Boolean(localTg?.enabled && localTg?.botToken && localTg?.chatId),
+            adminPinHash: remotePin || loadShopAdminPinHash(uid),
           };
           setShop(mergedShop);
+          setBranches((prev) => {
+            const branchEntry: ShopBranch = {
+              shopId: uid,
+              ownerId: ownerUid,
+              shopName: mergedShop.shopName,
+              shopSubtitle: mergedShop.shopSubtitle || '',
+              phone: mergedShop.phone || '',
+              address: mergedShop.address || '',
+              defaultMarginPercent: Number(mergedShop.defaultMarginPercent ?? 25),
+              isMain: uid === user.uid,
+            };
+            if (ownerUid !== user.uid) return prev;
+            const exists = prev.some((b) => b.shopId === uid);
+            return sortBranchesList(
+              exists ? prev.map((b) => (b.shopId === uid ? branchEntry : b)) : [...prev, branchEntry]
+            );
+          });
           setProducts((res.data.products || []).map((item) => ({ ...item, ownerId: uid })));
           setSales((res.data.sales || []).map((item) => ({ ...item, ownerId: uid })));
           setPurchases((res.data.purchases || []).map((item) => ({ ...item, ownerId: uid })));
@@ -1321,6 +1714,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setDebts((res.data.debts || []).map((item) => ({ ...item, ownerId: uid })));
           setExpenses((res.data.expenses || []).map((item) => ({ ...item, ownerId: uid })));
           setDeliveries((res.data.deliveries || []).map((item) => ({ ...item, ownerId: uid })));
+          const staffRes = await fetchSupabaseStaff(uid);
+          if (active) {
+            if (staffRes.ok && !staffRes.tableMissing) {
+              setStaffMembers(staffRes.staff);
+              saveLocalStaffMembers(uid, staffRes.staff);
+            } else {
+              setStaffMembers(loadLocalStaffMembers(uid));
+            }
+          }
           setLoadingData(false);
         })
         .catch((err) => {
@@ -1349,10 +1751,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               if (snap.exists()) {
                 const remote = snap.data() as ShopSettings;
                 const localTg = loadShopTelegramPrefs(uid);
+                const remotePin = (remote.adminPinHash || '').trim();
+                if (remotePin) saveShopAdminPinHash(uid, remotePin);
                 setShop({
                   ...remote,
                   telegramBotToken: remote.telegramBotToken?.trim() || localTg?.botToken || '',
                   telegramChatId: remote.telegramChatId?.trim() || localTg?.chatId || '',
+                  adminPinHash: remotePin || loadShopAdminPinHash(uid),
                 });
               }
               setLoadingData(false);
@@ -1361,14 +1766,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           )
         );
 
-        // Helper for subcollections (always includes ownerId where-clause for Pillar 8 compliance)
+        // Helper for subcollections (always includes ownerId where-clause matching authenticated owner UID)
         const watchSub = <T extends { id: string }>(
           subName: string,
           setter: React.Dispatch<React.SetStateAction<T[]>>,
           sortByDateField?: string
         ) => {
           const path = `shops/${uid}/${subName}`;
-          const q = query(collection(db, 'shops', uid, subName), where('ownerId', '==', uid));
+          const q = query(collection(db, 'shops', uid, subName), where('ownerId', '==', ownerUid));
           const u = onSnapshot(
             q,
             (snapshot) => {
@@ -1396,6 +1801,34 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         watchSub<Debt>('debts', setDebts, 'dueDate');
         watchSub<Expense>('expenses', setExpenses, 'date');
         watchSub<Delivery>('deliveries', setDeliveries, 'date');
+
+        const staffPath = `shops/${uid}/staff`;
+        const staffQ = query(collection(db, 'shops', uid, 'staff'), where('ownerId', '==', ownerUid));
+        unsubscribers.push(
+          onSnapshot(
+            staffQ,
+            (snapshot) => {
+              const list: ShopStaffMember[] = snapshot.docs
+                .map((d) => {
+                  const raw = d.data() as Record<string, unknown>;
+                  return {
+                    id: d.id,
+                    ownerId: String(raw.ownerId || ownerUid),
+                    name: String(raw.name || ''),
+                    position: String(raw.position || ''),
+                    pinHash: typeof raw.pinHash === 'string' ? raw.pinHash : '',
+                    active: raw.active !== false,
+                    permissions: normalizeStaffPermissions(raw.permissions),
+                    createdAt: raw.createdAt,
+                    updatedAt: raw.updatedAt,
+                  };
+                })
+                .sort((a, b) => a.name.localeCompare(b.name));
+              setStaffMembers(list);
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, staffPath)
+          )
+        );
       })
       .catch((err) => {
         console.error('Shop init error:', err);
@@ -1611,7 +2044,309 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast(lang === 'my' ? 'အကောင့်မှ ထွက်လိုက်ပါပြီ။' : 'Signed out.', 'info');
   }, [lang, showToast]);
 
+  const denyPermission = useCallback(() => {
+    showToast(
+      lang === 'my'
+        ? 'ဤလုပ်ဆောင်ချက်အတွက် Admin ခွင့်ပြုချက် လိုအပ်ပါသည်။'
+        : 'Action blocked: Admin permission required.',
+      'error'
+    );
+  }, [lang, showToast]);
+
+  // ---------------------------------------------------------------------------
+  // 0B. Shop Role Switching, Admin PIN & Staff Permissions CRUD
+  // ---------------------------------------------------------------------------
+  const setAdminPin = useCallback(
+    async (rawPin: string): Promise<boolean> => {
+      if (activeRole !== 'admin' && hasAdminPin) {
+        denyPermission();
+        return false;
+      }
+      const clean = rawPin.trim();
+      if (clean.length < 4) {
+        showToast(
+          lang === 'my' ? 'PIN သည် အနည်းဆုံး ၄ လုံး ရှိရပါမည်။' : 'PIN must be at least 4 characters.',
+          'error'
+        );
+        return false;
+      }
+      const hashed = await hashPin(clean);
+      saveShopAdminPinHash(activeShopId, hashed);
+
+      if (!user) {
+        setShop((prev) => ({ ...prev, adminPinHash: hashed }));
+        showToast(lang === 'my' ? 'Admin PIN သိမ်းဆည်းပြီးပါပြီ။' : 'Admin PIN saved.');
+        return true;
+      }
+
+      if (user.provider === 'supabase') {
+        const nextShop: ShopSettings = { ...shop, ownerId: activeShopId, adminPinHash: hashed };
+        const res = await upsertSupabaseShop(activeShopId, nextShop);
+        if (!res.ok) {
+          showToast(res.error || 'Failed to save Admin PIN.', 'error');
+          return false;
+        }
+        setShop(nextShop);
+        showToast(lang === 'my' ? 'Admin PIN သိမ်းဆည်းပြီးပါပြီ။' : 'Admin PIN saved.');
+        return true;
+      }
+
+      const path = `shops/${activeShopId}`;
+      try {
+        if (activeShopId === user.uid) {
+          await ensureShopDoc(activeShopId, user.displayName);
+        }
+        await updateDoc(doc(db, 'shops', activeShopId), {
+          adminPinHash: hashed,
+          updatedAt: serverTimestamp(),
+        });
+        setShop((prev) => ({ ...prev, adminPinHash: hashed }));
+        showToast(lang === 'my' ? 'Admin PIN သိမ်းဆည်းပြီးပါပြီ။' : 'Admin PIN saved.');
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+        return false;
+      }
+    },
+    [activeRole, hasAdminPin, activeShopId, user, shop, ensureShopDoc, denyPermission, lang, showToast]
+  );
+
+  const switchToStaff = useCallback(
+    async (staffId: string, pin = ''): Promise<{ ok: boolean; error?: string }> => {
+      if (!effectiveAdminPinHash) {
+        const err =
+          lang === 'my'
+            ? 'ဝန်ထမ်းမုဒ်သို့ မပြောင်းမီ Admin ပြန်ဖွင့်ရန် PIN အရင်သတ်မှတ်ပါ။'
+            : 'Set an Admin PIN first so you can unlock back to Admin later.';
+        return { ok: false, error: err };
+      }
+      const target = staffMembers.find((s) => s.id === staffId && s.active);
+      if (!target) {
+        return {
+          ok: false,
+          error: lang === 'my' ? 'ဝန်ထမ်းအကောင့် ဖွင့်မထားပါ။' : 'Staff profile is inactive or missing.',
+        };
+      }
+      if (target.pinHash) {
+        const valid = await verifyPinHash(pin, target.pinHash);
+        if (!valid) {
+          return {
+            ok: false,
+            error: lang === 'my' ? 'PIN မှားယွင်းနေပါသည်။' : 'Incorrect PIN.',
+          };
+        }
+      }
+      const nextState: StoredOperatorState = { role: 'staff', staffId: target.id };
+      saveStoredOperator(activeShopId, nextState);
+      setOperatorState(nextState);
+      showToast(
+        lang === 'my'
+          ? `ဝန်ထမ်း (${target.name}) မုဒ်သို့ ပြောင်းလဲပြီးပါပြီ။`
+          : `Switched to Staff: ${target.name}`,
+        'info'
+      );
+      return { ok: true };
+    },
+    [effectiveAdminPinHash, staffMembers, activeShopId, lang, showToast]
+  );
+
+  const switchToAdmin = useCallback(
+    async (pin = '', emergencyOverride = false): Promise<{ ok: boolean; error?: string }> => {
+      if (emergencyOverride && isAdmin) {
+        const nextState: StoredOperatorState = { role: 'admin', staffId: null };
+        saveStoredOperator(activeShopId, nextState);
+        setOperatorState(nextState);
+        showToast(lang === 'my' ? 'Admin မုဒ်သို့ ပြန်ဖွင့်ပြီးပါပြီ။' : 'Admin mode unlocked.');
+        return { ok: true };
+      }
+      if (effectiveAdminPinHash) {
+        const valid = await verifyPinHash(pin, effectiveAdminPinHash);
+        if (!valid) {
+          return {
+            ok: false,
+            error: lang === 'my' ? 'PIN မှားယွင်းနေပါသည်။' : 'Incorrect PIN.',
+          };
+        }
+      }
+      const nextState: StoredOperatorState = { role: 'admin', staffId: null };
+      saveStoredOperator(activeShopId, nextState);
+      setOperatorState(nextState);
+      showToast(lang === 'my' ? 'Admin မုဒ်သို့ ပြန်ဖွင့်ပြီးပါပြီ။' : 'Admin mode unlocked.');
+      return { ok: true };
+    },
+    [isAdmin, effectiveAdminPinHash, activeShopId, lang, showToast]
+  );
+
+  const saveStaffMember = useCallback(
+    async (
+      input: {
+        name: string;
+        position: string;
+        pin?: string;
+        clearPin?: boolean;
+        active: boolean;
+        permissions: StaffPermissions;
+      },
+      existingId?: string
+    ): Promise<boolean> => {
+      if (activeRole !== 'admin') {
+        denyPermission();
+        return false;
+      }
+      const uid = activeShopId;
+      const fbOwnerUid = getShopOwnerUid(uid);
+      const id = sanitizeId(existingId || generateDocId('staff'));
+      const existing = existingId ? staffMembers.find((s) => s.id === existingId) : undefined;
+      let nextPinHash = existing?.pinHash || '';
+      if (input.clearPin) {
+        nextPinHash = '';
+      } else if (input.pin && input.pin.trim().length > 0) {
+        if (input.pin.trim().length < 4) {
+          showToast(
+            lang === 'my' ? 'PIN သည် အနည်းဆုံး ၄ လုံး ရှိရပါမည်။' : 'PIN must be at least 4 characters.',
+            'error'
+          );
+          return false;
+        }
+        nextPinHash = await hashPin(input.pin.trim());
+      }
+
+      const safePerms = normalizeStaffPermissions(input.permissions);
+      const memberData = {
+        name: clampString(input.name, 120, 'Staff'),
+        position: clampString(input.position, 80, 'Cashier'),
+        pinHash: nextPinHash,
+        active: Boolean(input.active),
+        permissions: safePerms,
+      };
+      const localRecord: ShopStaffMember = {
+        id,
+        ownerId: uid,
+        ...memberData,
+      };
+
+      if (!user) {
+        setStaffMembers((prev) => {
+          const next = existingId
+            ? prev.map((s) => (s.id === existingId ? localRecord : s))
+            : [localRecord, ...prev];
+          saveLocalStaffMembers(uid, next);
+          return next;
+        });
+        showToast(lang === 'my' ? 'ဝန်ထမ်းအချက်အလက် သိမ်းဆည်းပြီးပါပြီ။' : 'Staff profile saved.');
+        return true;
+      }
+
+      if (user.provider === 'supabase') {
+        const res = await upsertSupabaseStaff(uid, localRecord);
+        if (!res.ok) {
+          showToast(res.error || 'Supabase staff save failed', 'error');
+          return false;
+        }
+        setStaffMembers((prev) => {
+          const next = existingId
+            ? prev.map((s) => (s.id === existingId ? localRecord : s))
+            : [localRecord, ...prev];
+          saveLocalStaffMembers(uid, next);
+          return next;
+        });
+        showToast(lang === 'my' ? 'ဝန်ထမ်းအချက်အလက် သိမ်းဆည်းပြီးပါပြီ။' : 'Staff profile saved.');
+        return true;
+      }
+
+      const path = `shops/${uid}/staff/${id}`;
+      try {
+        await ensureShopDoc(uid, user.displayName);
+        if (existingId) {
+          await updateDoc(doc(db, 'shops', uid, 'staff', id), {
+            ...memberData,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(doc(db, 'shops', uid, 'staff', id), {
+            ownerId: fbOwnerUid,
+            ...memberData,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        showToast(lang === 'my' ? 'ဝန်ထမ်းအချက်အလက် သိမ်းဆည်းပြီးပါပြီ။' : 'Staff profile saved.');
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
+        return false;
+      }
+    },
+    [activeRole, activeShopId, staffMembers, user, ensureShopDoc, denyPermission, lang, showToast]
+  );
+
+  const deleteStaffMember = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (activeRole !== 'admin') {
+        denyPermission();
+        return false;
+      }
+      const uid = activeShopId;
+      if (!user) {
+        setStaffMembers((prev) => {
+          const next = prev.filter((s) => s.id !== id);
+          saveLocalStaffMembers(uid, next);
+          return next;
+        });
+        showToast(lang === 'my' ? 'ဝန်ထမ်းစာရင်းမှ ဖျက်ပြီးပါပြီ။' : 'Staff removed.', 'info');
+        return true;
+      }
+
+      if (user.provider === 'supabase') {
+        const res = await deleteSupabaseStaff(id);
+        if (!res.ok) {
+          showToast(res.error || 'Supabase delete failed', 'error');
+          return false;
+        }
+        setStaffMembers((prev) => {
+          const next = prev.filter((s) => s.id !== id);
+          saveLocalStaffMembers(uid, next);
+          return next;
+        });
+        showToast(lang === 'my' ? 'ဝန်ထမ်းစာရင်းမှ ဖျက်ပြီးပါပြီ။' : 'Staff removed.', 'info');
+        return true;
+      }
+
+      const path = `shops/${uid}/staff/${id}`;
+      try {
+        await deleteDoc(doc(db, 'shops', uid, 'staff', sanitizeId(id)));
+        showToast(lang === 'my' ? 'ဝန်ထမ်းစာရင်းမှ ဖျက်ပြီးပါပြီ။' : 'Staff removed.', 'info');
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, path);
+        return false;
+      }
+    },
+    [activeRole, activeShopId, user, denyPermission, lang, showToast]
+  );
+
+  const toggleStaffActive = useCallback(
+    async (id: string): Promise<boolean> => {
+      const target = staffMembers.find((s) => s.id === id);
+      if (!target) return false;
+      return saveStaffMember(
+        {
+          name: target.name,
+          position: target.position,
+          active: !target.active,
+          permissions: target.permissions,
+        },
+        target.id
+      );
+    },
+    [staffMembers, saveStaffMember]
+  );
+
   const seedCloudWithSampleData = useCallback(async () => {
+    if (activeRole !== 'admin' && !effectivePermissions.viewSettings) {
+      denyPermission();
+      return;
+    }
     const uid = activeShopId;
     const sample = createSeedDataset(uid);
 
@@ -1661,6 +2396,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     try {
+      const ownerUid = getShopOwnerUid(uid);
       await ensureShopDoc(uid, user.displayName);
       // Update shop profile first
       await updateDoc(doc(db, 'shops', uid), {
@@ -1679,7 +2415,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const { id, ...rest } = p;
         batch.set(doc(db, 'shops', uid, 'products', sanitizeId(id)), {
           ...rest,
-          ownerId: uid,
+          ownerId: ownerUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -1688,7 +2424,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const { id, ...rest } = s;
         batch.set(doc(db, 'shops', uid, 'sales', sanitizeId(id)), {
           ...rest,
-          ownerId: uid,
+          ownerId: ownerUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -1697,7 +2433,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const { id, ...rest } = pur;
         batch.set(doc(db, 'shops', uid, 'purchases', sanitizeId(id)), {
           ...rest,
-          ownerId: uid,
+          ownerId: ownerUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -1706,7 +2442,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const { id, ...rest } = log;
         batch.set(doc(db, 'shops', uid, 'stockLogs', sanitizeId(id)), {
           ...rest,
-          ownerId: uid,
+          ownerId: ownerUid,
           createdAt: serverTimestamp(),
         });
       }
@@ -1714,7 +2450,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const { id, ...rest } = d;
         batch.set(doc(db, 'shops', uid, 'debts', sanitizeId(id)), {
           ...rest,
-          ownerId: uid,
+          ownerId: ownerUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -1723,7 +2459,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const { id, ...rest } = e;
         batch.set(doc(db, 'shops', uid, 'expenses', sanitizeId(id)), {
           ...rest,
-          ownerId: uid,
+          ownerId: ownerUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -1732,7 +2468,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const { id, ...rest } = dlv;
         batch.set(doc(db, 'shops', uid, 'deliveries', sanitizeId(id)), {
           ...rest,
-          ownerId: uid,
+          ownerId: ownerUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -1746,13 +2482,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `shops/${uid}`);
     }
-  }, [user, activeShopId, ensureShopDoc, lang, showToast]);
+  }, [user, activeShopId, ensureShopDoc, activeRole, effectivePermissions.viewSettings, denyPermission, lang, showToast]);
 
   // ---------------------------------------------------------------------------
   // 1. Shop Settings
   // ---------------------------------------------------------------------------
   const updateShopSettings = useCallback(
     async (updates: Partial<Omit<ShopSettings, 'ownerId' | 'createdAt' | 'updatedAt'>>) => {
+      if (activeRole !== 'admin' && !effectivePermissions.viewSettings) {
+        denyPermission();
+        return;
+      }
       const sanitized = {
         shopName: clampString(updates.shopName ?? shop.shopName, 120, 'My POS Shop'),
         shopSubtitle: clampString(updates.shopSubtitle ?? shop.shopSubtitle, 160),
@@ -1802,6 +2542,20 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
         setShop(nextLocalShop);
+        setBranches((prev) =>
+          prev.map((b) =>
+            b.shopId === activeShopId
+              ? {
+                  ...b,
+                  shopName: sanitized.shopName,
+                  shopSubtitle: sanitized.shopSubtitle,
+                  phone: sanitized.phone,
+                  address: sanitized.address,
+                  defaultMarginPercent: sanitized.defaultMarginPercent,
+                }
+              : b
+          )
+        );
         showToast(lang === 'my' ? 'ဆိုင်အချက်အလက် သိမ်းဆည်းပြီးပါပြီ။' : 'Shop settings saved.');
         return;
       }
@@ -1821,7 +2575,347 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [user, activeShopId, shop, ensureShopDoc, lang, showToast]
+    [user, activeShopId, shop, ensureShopDoc, activeRole, effectivePermissions.viewSettings, denyPermission, lang, showToast]
+  );
+
+  // ---------------------------------------------------------------------------
+  // 1B. Multi-Branch Create, Update, Delete
+  // ---------------------------------------------------------------------------
+  const createBranch = useCallback(
+    async (input: {
+      shopName: string;
+      shopSubtitle?: string;
+      phone?: string;
+      address?: string;
+      defaultMarginPercent?: number;
+      copyProducts?: boolean;
+    }): Promise<string | null> => {
+      if (!effectivePermissions.switchBranches) {
+        denyPermission();
+        return null;
+      }
+      const ownerUid = user?.uid || 'local_demo';
+      const newShopId = createBranchShopId(ownerUid);
+      const safeName = clampString(input.shopName, 120, 'New Branch');
+      const safeSubtitle = clampString(input.shopSubtitle, 160, 'Branch POS');
+      const safePhone = clampString(input.phone, 40);
+      const safeAddress = clampString(input.address, 240);
+      const safeMargin = clampNumber(input.defaultMarginPercent ?? shop.defaultMarginPercent ?? 25, 0, 1000);
+      const clonedProducts: Product[] = input.copyProducts
+        ? products.map((p) => ({
+            ...p,
+            id: sanitizeId(generateDocId('prod')),
+            ownerId: user?.provider === 'supabase' || !user ? newShopId : ownerUid,
+            stock: 0,
+          }))
+        : [];
+
+      const newBranchEntry: ShopBranch = {
+        shopId: newShopId,
+        ownerId: ownerUid,
+        shopName: safeName,
+        shopSubtitle: safeSubtitle,
+        phone: safePhone,
+        address: safeAddress,
+        defaultMarginPercent: safeMargin,
+        isMain: false,
+      };
+
+      const branchShopSettings: ShopSettings = {
+        ownerId: newShopId,
+        shopName: safeName,
+        shopSubtitle: safeSubtitle,
+        phone: safePhone,
+        address: safeAddress,
+        receiptFooter: shop.receiptFooter || 'ဝယ်ယူအားပေးမှုအတွက် အထူးကျေးဇူးတင်ပါသည်။',
+        currency: 'MMK',
+        defaultMarginPercent: safeMargin,
+        telegramEnabled: false,
+      };
+
+      if (!user) {
+        try {
+          localStorage.setItem(
+            getLocalStorageKeyForShop(newShopId),
+            JSON.stringify({
+              shop: branchShopSettings,
+              products: clonedProducts,
+              sales: [],
+              purchases: [],
+              stockLogs: [],
+              debts: [],
+              expenses: [],
+              deliveries: [],
+            })
+          );
+          const nextBranches = sortBranchesList([...branches, newBranchEntry]);
+          saveLocalBranches(nextBranches);
+          setBranches(nextBranches);
+          selectBranch(newShopId);
+          showToast(lang === 'my' ? 'ဆိုင်ခွဲအသစ် ဖွင့်လှစ်ပြီးပါပြီ။' : 'New branch created.');
+          return newShopId;
+        } catch {
+          showToast(lang === 'my' ? 'ဆိုင်ခွဲအသစ် မသိမ်းနိုင်ပါ။' : 'Failed to create branch.', 'error');
+          return null;
+        }
+      }
+
+      if (user.provider === 'supabase') {
+        const res = await upsertSupabaseShop(newShopId, branchShopSettings);
+        if (!res.ok) {
+          showToast(res.error || 'Failed to create branch in Supabase.', 'error');
+          return null;
+        }
+        if (clonedProducts.length > 0) {
+          await Promise.all(clonedProducts.map((p) => upsertSupabaseProduct(newShopId, p)));
+        }
+        setBranches((prev) => sortBranchesList([...prev, newBranchEntry]));
+        selectBranch(newShopId);
+        showToast(lang === 'my' ? 'ဆိုင်ခွဲအသစ် ဖွင့်လှစ်ပြီးပါပြီ။' : 'New branch created.');
+        return newShopId;
+      }
+
+      try {
+        await ensureShopDoc(ownerUid, user.displayName);
+        await setDoc(doc(db, 'shops', newShopId), {
+          ownerId: ownerUid,
+          shopName: safeName,
+          shopSubtitle: safeSubtitle,
+          phone: safePhone,
+          address: safeAddress,
+          receiptFooter: branchShopSettings.receiptFooter,
+          currency: 'MMK',
+          defaultMarginPercent: safeMargin,
+          telegramEnabled: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (clonedProducts.length > 0) {
+          const CHUNK = 400;
+          for (let i = 0; i < clonedProducts.length; i += CHUNK) {
+            const batch = writeBatch(db);
+            clonedProducts.slice(i, i + CHUNK).forEach((p) => {
+              const { id, ...rest } = p;
+              batch.set(doc(db, 'shops', newShopId, 'products', id), {
+                ...rest,
+                ownerId: ownerUid,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            });
+            await batch.commit();
+          }
+        }
+
+        shopDocReadyRef.current = newShopId;
+        selectBranch(newShopId);
+        showToast(lang === 'my' ? 'ဆိုင်ခွဲအသစ် ဖွင့်လှစ်ပြီးပါပြီ။' : 'New branch created.');
+        return newShopId;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `shops/${newShopId}`);
+        return null;
+      }
+    },
+    [user, shop, products, branches, ensureShopDoc, selectBranch, effectivePermissions.switchBranches, denyPermission, lang, showToast]
+  );
+
+  const updateBranchInfo = useCallback(
+    async (
+      shopId: string,
+      updates: {
+        shopName: string;
+        shopSubtitle?: string;
+        phone?: string;
+        address?: string;
+        defaultMarginPercent?: number;
+      }
+    ): Promise<boolean> => {
+      if (!effectivePermissions.switchBranches) {
+        denyPermission();
+        return false;
+      }
+      const ownerUid = user?.uid || 'local_demo';
+      if (!isOwnedShopId(shopId, ownerUid)) return false;
+      const safeName = clampString(updates.shopName, 120, 'My Shop');
+      const safeSubtitle = clampString(updates.shopSubtitle, 160);
+      const safePhone = clampString(updates.phone, 40);
+      const safeAddress = clampString(updates.address, 240);
+      const safeMargin = clampNumber(updates.defaultMarginPercent ?? 25, 0, 1000);
+
+      if (shopId === activeShopId) {
+        await updateShopSettings({
+          shopName: safeName,
+          shopSubtitle: safeSubtitle,
+          phone: safePhone,
+          address: safeAddress,
+          defaultMarginPercent: safeMargin,
+        });
+        return true;
+      }
+
+      if (!user) {
+        try {
+          const existing = loadLocalData(shopId);
+          localStorage.setItem(
+            getLocalStorageKeyForShop(shopId),
+            JSON.stringify({
+              ...existing,
+              shop: {
+                ...existing.shop,
+                shopName: safeName,
+                shopSubtitle: safeSubtitle,
+                phone: safePhone,
+                address: safeAddress,
+                defaultMarginPercent: safeMargin,
+              },
+            })
+          );
+          setBranches((prev) => {
+            const next = prev.map((b) =>
+              b.shopId === shopId
+                ? {
+                    ...b,
+                    shopName: safeName,
+                    shopSubtitle: safeSubtitle,
+                    phone: safePhone,
+                    address: safeAddress,
+                    defaultMarginPercent: safeMargin,
+                  }
+                : b
+            );
+            saveLocalBranches(next);
+            return next;
+          });
+          showToast(lang === 'my' ? 'ဆိုင်ခွဲအချက်အလက် ပြင်ဆင်ပြီးပါပြီ။' : 'Branch updated.');
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      if (user.provider === 'supabase') {
+        const res = await upsertSupabaseShop(shopId, {
+          ownerId: shopId,
+          shopName: safeName,
+          shopSubtitle: safeSubtitle,
+          phone: safePhone,
+          address: safeAddress,
+          receiptFooter: shop.receiptFooter || 'ဝယ်ယူအားပေးမှုအတွက် အထူးကျေးဇူးတင်ပါသည်။',
+          currency: 'MMK',
+          defaultMarginPercent: safeMargin,
+          telegramEnabled: false,
+        });
+        if (!res.ok) {
+          showToast(res.error || 'Failed to update branch.', 'error');
+          return false;
+        }
+        setBranches((prev) =>
+          prev.map((b) =>
+            b.shopId === shopId
+              ? {
+                  ...b,
+                  shopName: safeName,
+                  shopSubtitle: safeSubtitle,
+                  phone: safePhone,
+                  address: safeAddress,
+                  defaultMarginPercent: safeMargin,
+                }
+              : b
+          )
+        );
+        showToast(lang === 'my' ? 'ဆိုင်ခွဲအချက်အလက် ပြင်ဆင်ပြီးပါပြီ။' : 'Branch updated.');
+        return true;
+      }
+
+      try {
+        await updateDoc(doc(db, 'shops', shopId), {
+          shopName: safeName,
+          shopSubtitle: safeSubtitle,
+          phone: safePhone,
+          address: safeAddress,
+          defaultMarginPercent: safeMargin,
+          updatedAt: serverTimestamp(),
+        });
+        showToast(lang === 'my' ? 'ဆိုင်ခွဲအချက်အလက် ပြင်ဆင်ပြီးပါပြီ။' : 'Branch updated.');
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `shops/${shopId}`);
+        return false;
+      }
+    },
+    [user, activeShopId, shop.receiptFooter, updateShopSettings, effectivePermissions.switchBranches, denyPermission, lang, showToast]
+  );
+
+  const deleteBranch = useCallback(
+    async (shopId: string): Promise<boolean> => {
+      if (!effectivePermissions.switchBranches) {
+        denyPermission();
+        return false;
+      }
+      const ownerUid = user?.uid || 'local_demo';
+      if (!isBranchShopId(shopId) || !isOwnedShopId(shopId, ownerUid)) {
+        showToast(lang === 'my' ? 'ပင်မဆိုင်ကို ဖျက်၍မရပါ။' : 'Main shop cannot be deleted.', 'error');
+        return false;
+      }
+
+      if (activeShopId === shopId) {
+        selectBranch(ownerUid);
+      }
+
+      if (!user) {
+        try {
+          localStorage.removeItem(getLocalStorageKeyForShop(shopId));
+          localStorage.removeItem(`shwepos_staff_local_${shopId}`);
+          localStorage.removeItem(`shwepos_active_operator_${shopId}`);
+          localStorage.removeItem(`shwepos_admin_pin_${shopId}`);
+          setBranches((prev) => {
+            const next = prev.filter((b) => b.shopId !== shopId);
+            saveLocalBranches(next);
+            return next;
+          });
+          showToast(lang === 'my' ? 'ဆိုင်ခွဲကို ဖျက်သိမ်းပြီးပါပြီ။' : 'Branch deleted.', 'info');
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      if (user.provider === 'supabase') {
+        const res = await deleteSupabaseBranch(shopId);
+        if (!res.ok) {
+          showToast(res.error || 'Failed to delete branch.', 'error');
+          return false;
+        }
+        setBranches((prev) => prev.filter((b) => b.shopId !== shopId));
+        showToast(lang === 'my' ? 'ဆိုင်ခွဲကို ဖျက်သိမ်းပြီးပါပြီ။' : 'Branch deleted.', 'info');
+        return true;
+      }
+
+      try {
+        const subcols = ['products', 'sales', 'purchases', 'stockLogs', 'debts', 'expenses', 'deliveries', 'staff'];
+        const refsToDelete: ReturnType<typeof doc>[] = [];
+        for (const sub of subcols) {
+          const snap = await getDocs(
+            query(collection(db, 'shops', shopId, sub), where('ownerId', '==', ownerUid))
+          );
+          snap.docs.forEach((d) => refsToDelete.push(doc(db, 'shops', shopId, sub, d.id)));
+        }
+        const CHUNK = 400;
+        for (let i = 0; i < refsToDelete.length; i += CHUNK) {
+          const batch = writeBatch(db);
+          refsToDelete.slice(i, i + CHUNK).forEach((r) => batch.delete(r));
+          await batch.commit();
+        }
+        await deleteDoc(doc(db, 'shops', shopId));
+        showToast(lang === 'my' ? 'ဆိုင်ခွဲကို ဖျက်သိမ်းပြီးပါပြီ။' : 'Branch deleted.', 'info');
+        return true;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `shops/${shopId}`);
+        return false;
+      }
+    },
+    [user, activeShopId, selectBranch, effectivePermissions.switchBranches, denyPermission, lang, showToast]
   );
 
   // ---------------------------------------------------------------------------
@@ -1832,7 +2926,12 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       input: Omit<Product, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
       existingId?: string
     ) => {
+      if (!effectivePermissions.manageProducts) {
+        denyPermission();
+        return;
+      }
       const uid = activeShopId;
+      const fbOwnerUid = getShopOwnerUid(uid);
       const id = sanitizeId(existingId || generateDocId('prod'));
       const data = {
         sku: clampString(input.sku, 64, `SKU-${Date.now().toString().slice(-4)}`),
@@ -1884,7 +2983,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         } else {
           await setDoc(doc(db, 'shops', uid, 'products', id), {
-            ownerId: uid,
+            ownerId: fbOwnerUid,
             ...data,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -1895,11 +2994,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
       }
     },
-    [user, activeShopId, ensureShopDoc, lang, showToast]
+    [user, activeShopId, ensureShopDoc, effectivePermissions.manageProducts, denyPermission, lang, showToast]
   );
 
   const deleteProduct = useCallback(
     async (id: string) => {
+      if (!effectivePermissions.deleteProducts) {
+        denyPermission();
+        return;
+      }
       if (!user) {
         setProducts((prev) => prev.filter((p) => p.id !== id));
         showToast(lang === 'my' ? 'ပစ္စည်းဖျက်ပြီးပါပြီ။' : 'Product deleted.', 'info');
@@ -1923,7 +3026,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    [user, activeShopId, lang, showToast]
+    [user, activeShopId, effectivePermissions.deleteProducts, denyPermission, lang, showToast]
   );
 
   const sendTelegramMessage = useCallback(
@@ -2051,13 +3154,19 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deliveryFee: number;
       };
     }): Promise<Sale> => {
+      if (!effectivePermissions.usePos) {
+        denyPermission();
+        throw new Error('PERMISSION_DENIED');
+      }
       const uid = activeShopId;
       const saleId = sanitizeId(generateDocId('sale'));
       const voucherNo = generateVoucherNo('INV');
       const today = getTodayISO();
       const boundedItems = payload.items.slice(0, 100);
       const subtotal = boundedItems.reduce((s, it) => s + it.lineTotal, 0);
-      const discount = clampNumber(payload.discount, 0, subtotal);
+      const discount = effectivePermissions.giveDiscounts
+        ? clampNumber(payload.discount, 0, subtotal)
+        : 0;
       const total = Math.max(0, subtotal - discount);
       const totalCost = boundedItems.reduce((s, it) => s + it.costPrice * it.qty, 0);
       const profit = total - totalCost;
@@ -2187,6 +3296,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       // Cloud Mode Atomic Batch Write
       const path = `shops/${uid}/sales/${saleId}`;
+      const fbOwnerUid = getShopOwnerUid(uid);
       try {
         await ensureShopDoc(uid, user.displayName);
         const batch = writeBatch(db);
@@ -2194,6 +3304,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         batch.set(doc(db, 'shops', uid, 'sales', saleId), {
           ...saleBody,
+          ownerId: fbOwnerUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -2208,7 +3319,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
             const logId = sanitizeId(generateDocId('log'));
             batch.set(doc(db, 'shops', uid, 'stockLogs', logId), {
-              ownerId: uid,
+              ownerId: fbOwnerUid,
               productId: sanitizeId(existingProd.id),
               productName: clampString(existingProd.name, 140),
               type: 'out',
@@ -2227,7 +3338,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           due.setDate(due.getDate() + 14);
           const debtId = sanitizeId(generateDocId('debt'));
           batch.set(doc(db, 'shops', uid, 'debts', debtId), {
-            ownerId: uid,
+            ownerId: fbOwnerUid,
             type: 'receivable',
             partyName: clampString(newSale.customerName || 'Credit Customer', 120),
             phone: clampString(newSale.customerPhone, 40),
@@ -2246,7 +3357,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (payload.createDelivery && payload.createDelivery.address.trim()) {
           const delivId = sanitizeId(generateDocId('deliv'));
           batch.set(doc(db, 'shops', uid, 'deliveries', delivId), {
-            ownerId: uid,
+            ownerId: fbOwnerUid,
             voucherNo,
             date: today,
             customerName: clampString(newSale.customerName || 'Customer', 120),
@@ -2280,7 +3391,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [user, activeShopId, products, shop, integrations.telegramConfigured, sendTelegramMessage, ensureShopDoc, lang, showToast]
+    [user, activeShopId, products, shop, integrations.telegramConfigured, sendTelegramMessage, ensureShopDoc, effectivePermissions.usePos, effectivePermissions.giveDiscounts, denyPermission, lang, showToast]
   );
 
   const updateSale = useCallback(
@@ -2298,11 +3409,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         note: string;
       }
     ) => {
+      if (!effectivePermissions.editOrDeleteSales) {
+        denyPermission();
+        return;
+      }
       const uid = activeShopId;
       const boundedItems = payload.items.slice(0, 100);
       if (boundedItems.length === 0) return;
       const subtotal = boundedItems.reduce((s, it) => s + it.lineTotal, 0);
-      const discount = clampNumber(payload.discount, 0, subtotal);
+      const discount = effectivePermissions.giveDiscounts
+        ? clampNumber(payload.discount, 0, subtotal)
+        : 0;
       const total = Math.max(0, subtotal - discount);
       const totalCost = boundedItems.reduce((s, it) => s + it.costPrice * it.qty, 0);
       const profit = total - totalCost;
@@ -2350,11 +3467,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [user, activeShopId, lang, showToast]
+    [user, activeShopId, effectivePermissions.editOrDeleteSales, effectivePermissions.giveDiscounts, denyPermission, lang, showToast]
   );
 
   const deleteSale = useCallback(
     async (id: string) => {
+      if (!effectivePermissions.editOrDeleteSales) {
+        denyPermission();
+        return;
+      }
       if (!user) {
         setSales((prev) => prev.filter((s) => s.id !== id));
         showToast(lang === 'my' ? 'အရောင်းမှတ်တမ်း ဖျက်ပြီးပါပြီ။' : 'Sale deleted.', 'info');
@@ -2378,7 +3499,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    [user, activeShopId, lang, showToast]
+    [user, activeShopId, effectivePermissions.editOrDeleteSales, denyPermission, lang, showToast]
   );
 
   // ---------------------------------------------------------------------------
@@ -2394,6 +3515,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       note: string;
       purchaseMode?: 'retail' | 'wholesale';
     }) => {
+      if (!effectivePermissions.viewPurchases) {
+        denyPermission();
+        return;
+      }
       const uid = activeShopId;
       const purId = sanitizeId(generateDocId('pur'));
       const boundedItems: PurchaseItem[] = payload.items.slice(0, 100).map((it) => {
@@ -2530,12 +3655,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const path = `shops/${uid}/purchases/${purId}`;
+      const fbOwnerUid = getShopOwnerUid(uid);
       try {
         await ensureShopDoc(uid, user.displayName);
         const batch = writeBatch(db);
         const { id: _id, ...purBody } = newPurchase;
         batch.set(doc(db, 'shops', uid, 'purchases', purId), {
           ...purBody,
+          ownerId: fbOwnerUid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -2554,7 +3681,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             });
             const logId = sanitizeId(generateDocId('log'));
             batch.set(doc(db, 'shops', uid, 'stockLogs', logId), {
-              ownerId: uid,
+              ownerId: fbOwnerUid,
               productId: sanitizeId(existingProd.id),
               productName: clampString(existingProd.name, 140),
               type: 'in',
@@ -2573,7 +3700,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           due.setDate(due.getDate() + 14);
           const debtId = sanitizeId(generateDocId('debt'));
           batch.set(doc(db, 'shops', uid, 'debts', debtId), {
-            ownerId: uid,
+            ownerId: fbOwnerUid,
             type: 'payable',
             partyName: newPurchase.supplierName,
             phone: '',
@@ -2595,7 +3722,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [user, activeShopId, products, ensureShopDoc, lang, showToast]
+    [user, activeShopId, products, ensureShopDoc, effectivePermissions.viewPurchases, denyPermission, lang, showToast]
   );
 
   const updatePurchase = useCallback(
@@ -2611,6 +3738,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         note: string;
       }
     ) => {
+      if (!effectivePermissions.viewPurchases) {
+        denyPermission();
+        return;
+      }
       const uid = activeShopId;
       const boundedItems: PurchaseItem[] = payload.items.slice(0, 100).map((it) => {
         const clean: PurchaseItem = {
@@ -2688,11 +3819,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [user, activeShopId, lang, showToast]
+    [user, activeShopId, effectivePermissions.viewPurchases, denyPermission, lang, showToast]
   );
 
   const deletePurchase = useCallback(
     async (id: string) => {
+      if (!effectivePermissions.deleteRecords) {
+        denyPermission();
+        return;
+      }
       if (!user) {
         setPurchases((prev) => prev.filter((p) => p.id !== id));
         showToast(lang === 'my' ? 'အဝယ်မှတ်တမ်း ဖျက်ပြီးပါပြီ။' : 'Purchase deleted.', 'info');
@@ -2716,7 +3851,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    [user, activeShopId, lang, showToast]
+    [user, activeShopId, effectivePermissions.deleteRecords, denyPermission, lang, showToast]
   );
 
   // ---------------------------------------------------------------------------
@@ -2729,6 +3864,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       quantity: number;
       reason: string;
     }) => {
+      if (!effectivePermissions.adjustStock) {
+        denyPermission();
+        return;
+      }
       const uid = activeShopId;
       const prod = products.find((p) => p.id === payload.productId);
       if (!prod) return;
@@ -2784,6 +3923,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const { id: _id, ...logBody } = logEntry;
         batch.set(doc(db, 'shops', uid, 'stockLogs', logId), {
           ...logBody,
+          ownerId: getShopOwnerUid(uid),
           createdAt: serverTimestamp(),
         });
         await batch.commit();
@@ -2792,7 +3932,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [user, activeShopId, products, ensureShopDoc, lang, showToast]
+    [user, activeShopId, products, ensureShopDoc, effectivePermissions.adjustStock, denyPermission, lang, showToast]
   );
 
   const updateStockLog = useCallback(
@@ -2808,6 +3948,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         date: string;
       }
     ) => {
+      if (!effectivePermissions.adjustStock) {
+        denyPermission();
+        return;
+      }
       const uid = activeShopId;
       const data = {
         productName: clampString(payload.productName, 140, 'Product'),
@@ -2852,11 +3996,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [user, activeShopId, stockLogs, lang, showToast]
+    [user, activeShopId, stockLogs, effectivePermissions.adjustStock, denyPermission, lang, showToast]
   );
 
   const deleteStockLog = useCallback(
     async (id: string) => {
+      if (!effectivePermissions.deleteRecords) {
+        denyPermission();
+        return;
+      }
       if (!user) {
         setStockLogs((prev) => prev.filter((l) => l.id !== id));
         showToast(lang === 'my' ? 'Stock မှတ်တမ်း ဖျက်ပြီးပါပြီ။' : 'Stock log deleted.', 'info');
@@ -2880,7 +4028,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    [user, activeShopId, lang, showToast]
+    [user, activeShopId, effectivePermissions.deleteRecords, denyPermission, lang, showToast]
   );
 
   // ---------------------------------------------------------------------------
@@ -2893,6 +4041,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         'id' | 'ownerId' | 'remainingAmount' | 'status' | 'createdAt' | 'updatedAt'
       >
     ) => {
+      if (!effectivePermissions.manageDebtsAndExpenses) {
+        denyPermission();
+        return;
+      }
       const uid = activeShopId;
       const id = sanitizeId(generateDocId('debt'));
       const totalAmount = clampNumber(payload.totalAmount, 0);
@@ -2938,6 +4090,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const { id: _id, ...body } = record;
         await setDoc(doc(db, 'shops', uid, 'debts', id), {
           ...body,
+          ownerId: getShopOwnerUid(uid),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -2946,7 +4099,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [user, activeShopId, ensureShopDoc, lang, showToast]
+    [user, activeShopId, ensureShopDoc, effectivePermissions.manageDebtsAndExpenses, denyPermission, lang, showToast]
   );
 
   const updateDebt = useCallback(
@@ -2963,6 +4116,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         note: string;
       }
     ) => {
+      if (!effectivePermissions.manageDebtsAndExpenses) {
+        denyPermission();
+        return;
+      }
       const uid = activeShopId;
       const totalAmount = clampNumber(payload.totalAmount, 0);
       const paidAmount = clampNumber(payload.paidAmount, 0, totalAmount);
@@ -3009,11 +4166,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [user, activeShopId, lang, showToast]
+    [user, activeShopId, effectivePermissions.manageDebtsAndExpenses, denyPermission, lang, showToast]
   );
 
   const recordDebtPayment = useCallback(
     async (debtId: string, payAmount: number) => {
+      if (!effectivePermissions.manageDebtsAndExpenses) {
+        denyPermission();
+        return;
+      }
       const debt = debts.find((d) => d.id === debtId);
       if (!debt || debt.status === 'settled') return;
 
@@ -3070,11 +4231,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [user, activeShopId, debts, lang, showToast]
+    [user, activeShopId, debts, effectivePermissions.manageDebtsAndExpenses, denyPermission, lang, showToast]
   );
 
   const deleteDebt = useCallback(
     async (id: string) => {
+      if (!effectivePermissions.deleteRecords) {
+        denyPermission();
+        return;
+      }
       if (!user) {
         setDebts((prev) => prev.filter((d) => d.id !== id));
         showToast(lang === 'my' ? 'အကြွေးမှတ်တမ်း ဖျက်ပြီးပါပြီ။' : 'Debt record deleted.', 'info');
@@ -3098,7 +4263,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    [user, activeShopId, lang, showToast]
+    [user, activeShopId, effectivePermissions.deleteRecords, denyPermission, lang, showToast]
   );
 
   // ---------------------------------------------------------------------------
@@ -3109,6 +4274,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       payload: Omit<Expense, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
       existingId?: string
     ) => {
+      if (!effectivePermissions.manageDebtsAndExpenses) {
+        denyPermission();
+        return;
+      }
       const uid = activeShopId;
       const id = sanitizeId(existingId || generateDocId('exp'));
       const data = {
@@ -3155,7 +4324,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         } else {
           await setDoc(doc(db, 'shops', uid, 'expenses', id), {
-            ownerId: uid,
+            ownerId: getShopOwnerUid(uid),
             ...data,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -3166,11 +4335,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, existingId ? OperationType.UPDATE : OperationType.CREATE, path);
       }
     },
-    [user, activeShopId, ensureShopDoc, lang, showToast]
+    [user, activeShopId, ensureShopDoc, effectivePermissions.manageDebtsAndExpenses, denyPermission, lang, showToast]
   );
 
   const deleteExpense = useCallback(
     async (id: string) => {
+      if (!effectivePermissions.deleteRecords) {
+        denyPermission();
+        return;
+      }
       if (!user) {
         setExpenses((prev) => prev.filter((e) => e.id !== id));
         showToast(lang === 'my' ? 'ကုန်ကျစရိတ် ဖျက်ပြီးပါပြီ။' : 'Expense deleted.', 'info');
@@ -3194,7 +4367,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    [user, activeShopId, lang, showToast]
+    [user, activeShopId, effectivePermissions.deleteRecords, denyPermission, lang, showToast]
   );
 
   // ---------------------------------------------------------------------------
@@ -3202,6 +4375,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // ---------------------------------------------------------------------------
   const createDelivery = useCallback(
     async (payload: Omit<Delivery, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => {
+      if (!effectivePermissions.viewDelivery) {
+        denyPermission();
+        return;
+      }
       const uid = activeShopId;
       const id = sanitizeId(generateDocId('deliv'));
       const data: Delivery = {
@@ -3241,6 +4418,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const { id: _id, ...body } = data;
         await setDoc(doc(db, 'shops', uid, 'deliveries', id), {
           ...body,
+          ownerId: getShopOwnerUid(uid),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -3249,7 +4427,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.CREATE, path);
       }
     },
-    [user, activeShopId, ensureShopDoc, lang, showToast]
+    [user, activeShopId, ensureShopDoc, effectivePermissions.viewDelivery, denyPermission, lang, showToast]
   );
 
   const updateDelivery = useCallback(
@@ -3257,6 +4435,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: string,
       payload: Omit<Delivery, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
     ) => {
+      if (!effectivePermissions.viewDelivery) {
+        denyPermission();
+        return;
+      }
       const uid = activeShopId;
       const data = {
         voucherNo: clampString(payload.voucherNo, 48, 'DLV'),
@@ -3298,11 +4480,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [user, activeShopId, lang, showToast]
+    [user, activeShopId, effectivePermissions.viewDelivery, denyPermission, lang, showToast]
   );
 
   const updateDeliveryStatus = useCallback(
     async (deliveryId: string, status: DeliveryStatus) => {
+      if (!effectivePermissions.viewDelivery) {
+        denyPermission();
+        return;
+      }
       const existing = deliveries.find((d) => d.id === deliveryId);
       if (!existing) return;
 
@@ -3336,11 +4522,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [user, activeShopId, deliveries, lang, showToast]
+    [user, activeShopId, deliveries, effectivePermissions.viewDelivery, denyPermission, lang, showToast]
   );
 
   const deleteDelivery = useCallback(
     async (id: string) => {
+      if (!effectivePermissions.deleteRecords) {
+        denyPermission();
+        return;
+      }
       if (!user) {
         setDeliveries((prev) => prev.filter((d) => d.id !== id));
         showToast(lang === 'my' ? 'ပို့ဆောင်မှုမှတ်တမ်း ဖျက်ပြီးပါပြီ။' : 'Delivery deleted.', 'info');
@@ -3364,13 +4554,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    [user, activeShopId, lang, showToast]
+    [user, activeShopId, effectivePermissions.deleteRecords, denyPermission, lang, showToast]
   );
 
   // ---------------------------------------------------------------------------
   // 9. Backup & Restore JSON
   // ---------------------------------------------------------------------------
   const exportBackupJson = useCallback(() => {
+    if (activeRole !== 'admin' && !effectivePermissions.viewSettings) {
+      denyPermission();
+      return;
+    }
     const stripMeta = <T extends Record<string, unknown>>(item: T) => {
       const { ownerId: _o, createdAt: _c, updatedAt: _u, ...rest } = item;
       return rest;
@@ -3415,10 +4609,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
     showToast(lang === 'my' ? 'Backup ဖိုင် ဒေါင်းလုဒ်လုပ်ပြီးပါပြီ။' : 'Backup JSON downloaded.');
-  }, [shop, products, sales, purchases, stockLogs, debts, expenses, deliveries, lang, showToast]);
+  }, [shop, products, sales, purchases, stockLogs, debts, expenses, deliveries, activeRole, effectivePermissions.viewSettings, denyPermission, lang, showToast]);
 
   const restoreBackupJson = useCallback(
     async (backup: PosBackupPayload) => {
+      if (activeRole !== 'admin' && !effectivePermissions.viewSettings) {
+        denyPermission();
+        return;
+      }
       const uid = activeShopId;
       if (!backup || !backup.shop || !Array.isArray(backup.products)) {
         showToast(lang === 'my' ? 'Backup ဖိုင်ပုံစံ မမှန်ကန်ပါ။' : 'Invalid backup JSON file.', 'error');
@@ -3508,9 +4706,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
         const ops: QueuedOp[] = [];
 
+        const fbOwnerUid = getShopOwnerUid(uid);
         const fetchExistingMap = async (colName: string) => {
           const snap = await getDocs(
-            query(collection(db, 'shops', uid, colName), where('ownerId', '==', uid))
+            query(collection(db, 'shops', uid, colName), where('ownerId', '==', fbOwnerUid))
           );
           const map = new Map<string, Record<string, unknown>>();
           snap.docs.forEach((d) => map.set(d.id, d.data() as Record<string, unknown>));
@@ -3553,7 +4752,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 ref: doc(db, 'shops', uid, colName, docId),
                 data: {
                   ...fields,
-                  ownerId: uid,
+                  ownerId: fbOwnerUid,
                   createdAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
                 },
@@ -3576,7 +4775,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ref: doc(db, 'shops', uid, colName, docId),
               data: {
                 ...fields,
-                ownerId: uid,
+                ownerId: fbOwnerUid,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               },
@@ -3726,13 +4925,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         handleFirestoreError(error, OperationType.WRITE, path);
       }
     },
-    [user, activeShopId, ensureShopDoc, lang, showToast]
+    [user, activeShopId, ensureShopDoc, activeRole, effectivePermissions.viewSettings, denyPermission, lang, showToast]
   );
 
   // ---------------------------------------------------------------------------
   // 10. Telegram & Supabase Server-Side Proxy Actions
   // ---------------------------------------------------------------------------
   const pushToSupabase = useCallback(async (): Promise<boolean> => {
+    if (activeRole !== 'admin' && !effectivePermissions.viewSettings) {
+      denyPermission();
+      return false;
+    }
     const ownerId = activeShopId;
     const payload = {
       ownerId,
@@ -3848,11 +5051,18 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     expenses,
     deliveries,
     integrations.supabaseMode,
+    activeRole,
+    effectivePermissions.viewSettings,
+    denyPermission,
     lang,
     showToast,
   ]);
 
   const pullFromSupabase = useCallback(async (): Promise<boolean> => {
+    if (activeRole !== 'admin' && !effectivePermissions.viewSettings) {
+      denyPermission();
+      return false;
+    }
     const ownerId = activeShopId;
 
     const markSuccess = () => {
@@ -3947,7 +5157,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } finally {
       setSyncingSupabase(false);
     }
-  }, [user, activeShopId, restoreBackupJson, integrations.supabaseMode, lang, showToast]);
+  }, [user, activeShopId, restoreBackupJson, integrations.supabaseMode, activeRole, effectivePermissions.viewSettings, denyPermission, lang, showToast]);
 
   const value: PosContextValue = {
     user,
@@ -3964,6 +5174,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     subscriptionDaysRemaining,
     refreshSubscriptionStatus,
     activeShopId,
+    branches,
+    selectBranch,
+    createBranch,
+    updateBranchInfo,
+    deleteBranch,
     adminTargetShopId,
     adminTargetShopLabel,
     adminSelectShop,
@@ -3987,6 +5202,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     debts,
     expenses,
     deliveries,
+    staffMembers,
+    activeRole,
+    activeStaff,
+    effectivePermissions,
+    hasAdminPin,
+    setAdminPin,
+    switchToStaff,
+    switchToAdmin,
+    saveStaffMember,
+    deleteStaffMember,
+    toggleStaffActive,
     loginWithSupabase,
     loginWithPassLink,
     registerWithSupabase,

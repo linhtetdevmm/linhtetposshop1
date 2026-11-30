@@ -8,8 +8,12 @@ import { formatMMK, getTodayISO } from '../../lib/format';
 const EXPENSE_CATEGORIES = ['Rent', 'Utilities', 'Staff', 'Transport', 'Packaging', 'Marketing', 'Misc'];
 
 export const ExpensesView: React.FC = () => {
-  const { expenses, lang, saveExpense, deleteExpense } = usePos();
+  const { expenses, lang, saveExpense, deleteExpense, effectivePermissions } = usePos();
   const t = useT(lang);
+
+  const canManage = effectivePermissions.manageDebtsAndExpenses;
+  const canDeleteRecords = effectivePermissions.deleteRecords;
+  const showActionsCol = canManage || canDeleteRecords;
 
   const [catFilter, setCatFilter] = useState('ALL');
   const [modalOpen, setModalOpen] = useState(false);
@@ -83,13 +87,15 @@ export const ExpensesView: React.FC = () => {
           ))}
         </div>
 
-        <button
-          onClick={openAdd}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-lg whitespace-nowrap transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          {t('addExpense')}
-        </button>
+        {canManage && (
+          <button
+            onClick={openAdd}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-lg whitespace-nowrap transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            {t('addExpense')}
+          </button>
+        )}
       </div>
 
       <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl overflow-hidden">
@@ -113,7 +119,9 @@ export const ExpensesView: React.FC = () => {
                 <th className="px-4 py-3 font-medium">{t('category')}</th>
                 <th className="px-4 py-3 font-medium">{t('expenseTitle')}</th>
                 <th className="px-4 py-3 font-medium text-right">{t('amount')}</th>
-                <th className="px-5 py-3 font-medium text-right">{t('actions')}</th>
+                {showActionsCol && (
+                  <th className="px-5 py-3 font-medium text-right">{t('actions')}</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-titanium-100 dark:divide-titanium-800">
@@ -134,27 +142,35 @@ export const ExpensesView: React.FC = () => {
                   <td className="px-4 py-3 text-right font-mono-num font-semibold text-amber-800 dark:text-amber-400 whitespace-nowrap">
                     {formatMMK(exp.amount)}
                   </td>
-                  <td className="px-5 py-3 text-right whitespace-nowrap">
-                    <button
-                      onClick={() => openEdit(exp)}
-                      className="inline-flex items-center text-titanium-500 hover:text-burgundy-700 dark:hover:text-burgundy-300 mr-3"
-                      aria-label={t('edit')}
-                    >
-                      <Pencil className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => deleteExpense(exp.id)}
-                      className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
-                      aria-label={t('delete')}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </td>
+                  {showActionsCol && (
+                    <td className="px-5 py-3 text-right whitespace-nowrap">
+                      {canManage && (
+                        <button
+                          onClick={() => openEdit(exp)}
+                          className={`inline-flex items-center text-titanium-500 hover:text-burgundy-700 dark:hover:text-burgundy-300 ${
+                            canDeleteRecords ? 'mr-3' : ''
+                          }`}
+                          aria-label={t('edit')}
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                      )}
+                      {canDeleteRecords && (
+                        <button
+                          onClick={() => deleteExpense(exp.id)}
+                          className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
+                          aria-label={t('delete')}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="px-5 py-10 text-center text-titanium-500 dark:text-titanium-400">
+                  <td colSpan={showActionsCol ? 5 : 4} className="px-5 py-10 text-center text-titanium-500 dark:text-titanium-400">
                     No expenses logged yet.
                   </td>
                 </tr>

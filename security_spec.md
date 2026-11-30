@@ -1,7 +1,7 @@
 # ShwePOS Firestore Security Specification (Phase 0)
 
 ## 1. Data Invariants
-1. **Shop Isolation (Master Gate)**: Every sub-resource (`products`, `sales`, `purchases`, `stockLogs`, `debts`, `expenses`, `deliveries`) belongs to a parent `/shops/{shopId}` document where `shopId == request.auth.uid` and `ownerId == request.auth.uid`.
+1. **Shop Isolation (Master Gate)**: Every sub-resource (`products`, `sales`, `purchases`, `stockLogs`, `debts`, `expenses`, `deliveries`, `staff`) belongs to a parent `/shops/{shopId}` document where `shopId == request.auth.uid` (or `{uid}__br_{branchId}`) and `ownerId == request.auth.uid`.
 2. **Verified Identity**: All writes require `request.auth != null && request.auth.token.email_verified == true`.
 3. **Immutable Ownership & Timestamps**: `ownerId` and `createdAt` can never be altered after creation; `createdAt` and `updatedAt` must strictly equal `request.time`.
 4. **No Shadow Fields**: Every create checks `keys().hasAll(...) && keys().hasOnly(...)`, and every update checks `incoming().diff(existing()).affectedKeys().hasOnly(...)` wrapped inside `isValid[Entity](incoming())`.
