@@ -4,6 +4,12 @@ import type { Delivery, DeliveryStatus } from '../../types/pos';
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
 import { formatMMK, generateVoucherNo, getTodayISO } from '../../lib/format';
+import {
+  DateFilterBar,
+  createDefaultDateFilter,
+  matchesDateFilter,
+  type DateFilterValue,
+} from '../DateFilterBar';
 
 export const DeliveryView: React.FC = () => {
   const {
@@ -20,6 +26,9 @@ export const DeliveryView: React.FC = () => {
   const canDeleteRecords = effectivePermissions.deleteRecords;
 
   const [statusFilter, setStatusFilter] = useState<'all' | DeliveryStatus>('all');
+  const [dateFilter, setDateFilter] = useState<DateFilterValue>(() =>
+    createDefaultDateFilter('all')
+  );
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
 
@@ -35,9 +44,12 @@ export const DeliveryView: React.FC = () => {
   const [note, setNote] = useState('');
 
   const filtered = useMemo(() => {
-    if (statusFilter === 'all') return deliveries;
-    return deliveries.filter((d) => d.status === statusFilter);
-  }, [deliveries, statusFilter]);
+    return deliveries.filter((d) => {
+      if (!matchesDateFilter(d.date, dateFilter)) return false;
+      if (statusFilter !== 'all' && d.status !== statusFilter) return false;
+      return true;
+    });
+  }, [deliveries, statusFilter, dateFilter]);
 
   const openAdd = () => {
     setEditingId(null);
@@ -120,6 +132,14 @@ export const DeliveryView: React.FC = () => {
           {t('addDelivery')}
         </button>
       </div>
+
+      <DateFilterBar
+        value={dateFilter}
+        onChange={setDateFilter}
+        lang={lang}
+        resultCount={filtered.length}
+        totalCount={deliveries.length}
+      />
 
       <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">

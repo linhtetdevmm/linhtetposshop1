@@ -4,6 +4,12 @@ import type { Debt } from '../../types/pos';
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
 import { formatMMK, getTodayISO } from '../../lib/format';
+import {
+  DateFilterBar,
+  createDefaultDateFilter,
+  matchesDateFilter,
+  type DateFilterValue,
+} from '../DateFilterBar';
 
 export const DebtsView: React.FC = () => {
   const {
@@ -22,6 +28,9 @@ export const DebtsView: React.FC = () => {
   const showActionsCol = canManage || canDeleteRecords;
 
   const [filterType, setFilterType] = useState<'all' | 'receivable' | 'payable'>('all');
+  const [dateFilter, setDateFilter] = useState<DateFilterValue>(() =>
+    createDefaultDateFilter('all')
+  );
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [payTarget, setPayTarget] = useState<Debt | null>(null);
@@ -37,20 +46,25 @@ export const DebtsView: React.FC = () => {
   const [dueDate, setDueDate] = useState(getTodayISO());
   const [note, setNote] = useState('');
 
+  const dateFilteredDebts = useMemo(
+    () => debts.filter((d) => matchesDateFilter(d.dueDate, dateFilter)),
+    [debts, dateFilter]
+  );
+
   const summary = useMemo(() => {
-    const rec = debts
+    const rec = dateFilteredDebts
       .filter((d) => d.type === 'receivable' && d.status !== 'settled')
       .reduce((s, d) => s + d.remainingAmount, 0);
-    const pay = debts
+    const pay = dateFilteredDebts
       .filter((d) => d.type === 'payable' && d.status !== 'settled')
       .reduce((s, d) => s + d.remainingAmount, 0);
     return { rec, pay };
-  }, [debts]);
+  }, [dateFilteredDebts]);
 
   const filtered = useMemo(() => {
-    if (filterType === 'all') return debts;
-    return debts.filter((d) => d.type === filterType);
-  }, [debts, filterType]);
+    if (filterType === 'all') return dateFilteredDebts;
+    return dateFilteredDebts.filter((d) => d.type === filterType);
+  }, [dateFilteredDebts, filterType]);
 
   const openAdd = () => {
     setEditingId(null);
@@ -157,6 +171,14 @@ export const DebtsView: React.FC = () => {
           </button>
         )}
       </div>
+
+      <DateFilterBar
+        value={dateFilter}
+        onChange={setDateFilter}
+        lang={lang}
+        resultCount={filtered.length}
+        totalCount={debts.length}
+      />
 
       {/* Debts Table */}
       <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl overflow-hidden">

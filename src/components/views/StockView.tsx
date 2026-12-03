@@ -11,6 +11,12 @@ import {
   getLowStockProducts,
   isProductLowStock,
 } from '../../lib/stockAlerts';
+import {
+  DateFilterBar,
+  createDefaultDateFilter,
+  matchesDateFilter,
+  type DateFilterValue,
+} from '../DateFilterBar';
 
 interface StockViewProps {
   customThreshold?: number | null;
@@ -45,6 +51,9 @@ export const StockView: React.FC<StockViewProps> = ({
   const showLogActions = canAdjustStock || canDeleteRecords;
 
   const [lowOnly, setLowOnly] = useState(initialLowOnlyKey > 0);
+  const [logDateFilter, setLogDateFilter] = useState<DateFilterValue>(() =>
+    createDefaultDateFilter('all')
+  );
   const [thresholdInput, setThresholdInput] = useState(
     customThreshold !== null ? String(customThreshold) : '5'
   );
@@ -114,6 +123,11 @@ export const StockView: React.FC<StockViewProps> = ({
   const displayedProducts = useMemo(
     () => (lowOnly ? lowStockList : products),
     [products, lowStockList, lowOnly]
+  );
+
+  const filteredStockLogs = useMemo(
+    () => stockLogs.filter((log) => matchesDateFilter(log.date, logDateFilter)),
+    [stockLogs, logDateFilter]
   );
 
   const openEditProduct = (p: Product) => {
@@ -417,8 +431,20 @@ export const StockView: React.FC<StockViewProps> = ({
 
       {/* Stock Movement Audit Log */}
       <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-titanium-200 dark:border-titanium-800">
-          <h3 className="text-sm font-semibold text-titanium-900 dark:text-titanium-50">{t('stockAuditLog')}</h3>
+        <div className="px-5 py-4 border-b border-titanium-200 dark:border-titanium-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-titanium-900 dark:text-titanium-50">
+              {t('stockAuditLog')}
+            </h3>
+          </div>
+          <DateFilterBar
+            compact
+            value={logDateFilter}
+            onChange={setLogDateFilter}
+            lang={lang}
+            resultCount={filteredStockLogs.length}
+            totalCount={stockLogs.length}
+          />
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
@@ -438,7 +464,7 @@ export const StockView: React.FC<StockViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-titanium-100 dark:divide-titanium-800">
-              {stockLogs.slice(0, 50).map((log) => (
+              {filteredStockLogs.slice(0, 200).map((log) => (
                 <tr key={log.id} className="hover:bg-titanium-50/50 dark:hover:bg-titanium-800/30">
                   <td className="px-5 py-2.5 font-mono-num text-xs text-titanium-500 dark:text-titanium-400 whitespace-nowrap">
                     {log.date}

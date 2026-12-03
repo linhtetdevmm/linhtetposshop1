@@ -69,13 +69,21 @@
   }
 
   html {
+    font-size: 17.5px;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
   }
 
+  @media (min-width: 640px) {
+    html {
+      font-size: 18px;
+    }
+  }
+
   /* Generous vertical rhythm for PaOhMyanmarPyum Myanmar script diacritics & medials */
   body {
+    font-size: 1rem;
     line-height: 1.7;
   }
 
@@ -86,6 +94,15 @@
   h1, h2, h3, h4 {
     text-wrap: balance;
     line-height: 1.5;
+  }
+}
+
+@layer utilities {
+  .text-\[10px\] {
+    font-size: 0.68rem;
+  }
+  .text-\[11px\] {
+    font-size: 0.72rem;
   }
 }
 

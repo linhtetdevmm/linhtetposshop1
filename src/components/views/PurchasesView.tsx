@@ -4,6 +4,12 @@ import type { Purchase, PurchaseItem } from '../../types/pos';
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
 import { formatMMK, getTodayISO } from '../../lib/format';
+import {
+  DateFilterBar,
+  createDefaultDateFilter,
+  matchesDateFilter,
+  type DateFilterValue,
+} from '../DateFilterBar';
 
 type PurchaseMode = 'retail' | 'wholesale';
 type PurchaseFilter = 'all' | 'wholesale' | 'retail';
@@ -36,6 +42,9 @@ export const PurchasesView: React.FC = () => {
   // List filters
   const [filterMode, setFilterMode] = useState<PurchaseFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [dateFilter, setDateFilter] = useState<DateFilterValue>(() =>
+    createDefaultDateFilter('all')
+  );
 
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -297,13 +306,19 @@ export const PurchasesView: React.FC = () => {
     setNote('');
   };
 
+  const dateFilteredPurchases = useMemo(
+    () => purchases.filter((pur) => matchesDateFilter(pur.date, dateFilter)),
+    [purchases, dateFilter]
+  );
+
   // Metrics & filtered rows
-  const { totalSpent, wholesaleSpent, wholesaleCount, creditCount } = useMemo(() => {
+  const { totalSpent, wholesaleSpent, wholesaleCount, creditCount, creditRemaining } = useMemo(() => {
     let spent = 0;
     let wSpent = 0;
     let wCount = 0;
     let cCount = 0;
-    for (const p of purchases) {
+    let cRemaining = 0;
+    for (const p of dateFilteredPurchases) {
       spent += p.totalAmount;
       if (isWholesalePurchase(p)) {
         wSpent += p.totalAmount;
@@ -311,6 +326,7 @@ export const PurchasesView: React.FC = () => {
       }
       if (p.status === 'credit' && p.paidAmount < p.totalAmount) {
         cCount += 1;
+        cRemaining += Math.max(0, p.totalAmount - p.paidAmount);
       }
     }
     return {
@@ -318,12 +334,13 @@ export const PurchasesView: React.FC = () => {
       wholesaleSpent: wSpent,
       wholesaleCount: wCount,
       creditCount: cCount,
+      creditRemaining: cRemaining,
     };
-  }, [purchases]);
+  }, [dateFilteredPurchases]);
 
   const filteredPurchases = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return purchases.filter((pur) => {
+    return dateFilteredPurchases.filter((pur) => {
       const wholesale = isWholesalePurchase(pur);
       if (filterMode === 'wholesale' && !wholesale) return false;
       if (filterMode === 'retail' && wholesale) return false;
@@ -335,7 +352,7 @@ export const PurchasesView: React.FC = () => {
         pur.items.some((it) => it.name.toLowerCase().includes(q) || it.sku.toLowerCase().includes(q))
       );
     });
-  }, [purchases, filterMode, searchQuery]);
+  }, [dateFilteredPurchases, filterMode, searchQuery]);
 
   return (
     <div className="space-y-5">
@@ -345,9 +362,13 @@ export const PurchasesView: React.FC = () => {
           <div className="inline-flex rounded-lg border border-titanium-200 dark:border-titanium-800 bg-white dark:bg-titanium-900 p-1">
             {(
               [
-                { id: 'all', label: t('allPurchases'), count: purchases.length },
+                { id: 'all', label: t('allPurchases'), count: dateFilteredPurchases.length },
                 { id: 'wholesale', label: t('wholesaleBadge'), count: wholesaleCount },
-                { id: 'retail', label: t('retailBadge'), count: purchases.length - wholesaleCount },
+                {
+                  id: 'retail',
+                  label: t('retailBadge'),
+                  count: dateFilteredPurchases.length - wholesaleCount,
+                },
               ] as const
             ).map((tab) => {
               const active = filterMode === tab.id;
@@ -407,6 +428,14 @@ export const PurchasesView: React.FC = () => {
         </div>
       </div>
 
+      <DateFilterBar
+        value={dateFilter}
+        onChange={setDateFilter}
+        lang={lang}
+        resultCount={filteredPurchases.length}
+        totalCount={purchases.length}
+      />
+
       {/* Single-elevation Summary Strip */}
       {canViewCostProfit && (
         <div className="grid grid-cols-1 sm:grid-cols-3 bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-titanium-200 dark:divide-titanium-800">
@@ -429,9 +458,7 @@ export const PurchasesView: React.FC = () => {
               {t('credit')} ({creditCount})
             </div>
             <div className="mt-1 text-lg font-mono-num font-bold text-amber-700 dark:text-amber-400">
-              {formatMMK(
-                purchases.reduce((s, p) => s + Math.max(0, p.totalAmount - p.paidAmount), 0)
-              )}
+              {formatMMK(creditRemaining)}
             </div>
           </div>
         </div>

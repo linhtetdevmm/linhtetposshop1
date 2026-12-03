@@ -20,6 +20,12 @@ import { useT } from '../../i18n/translations';
 import { formatMMK } from '../../lib/format';
 import { sanitizeProductImageUrl } from '../../lib/imageUtils';
 import { BarcodeScannerModal } from '../BarcodeScannerModal';
+import {
+  DateFilterBar,
+  createDefaultDateFilter,
+  matchesDateFilter,
+  type DateFilterValue,
+} from '../DateFilterBar';
 
 interface PosSalesViewProps {
   onOpenVoucher: (sale: Sale) => void;
@@ -64,6 +70,9 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
   const [submitting, setSubmitting] = useState(false);
 
   const [historySearch, setHistorySearch] = useState('');
+  const [historyDateFilter, setHistoryDateFilter] = useState<DateFilterValue>(() =>
+    createDefaultDateFilter('all')
+  );
 
   // Edit Sale Modal State
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
@@ -353,14 +362,16 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
 
   const filteredSales = useMemo(() => {
     const q = historySearch.trim().toLowerCase();
-    if (!q) return sales;
-    return sales.filter(
-      (s) =>
+    return sales.filter((s) => {
+      if (!matchesDateFilter(s.date, historyDateFilter)) return false;
+      if (!q) return true;
+      return (
         s.voucherNo.toLowerCase().includes(q) ||
         s.customerName.toLowerCase().includes(q) ||
         s.date.includes(q)
-    );
-  }, [sales, historySearch]);
+      );
+    });
+  }, [sales, historySearch, historyDateFilter]);
 
   return (
     <div className="space-y-5">
@@ -943,23 +954,33 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
       ) : (
         /* Sales History Tab */
         <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl overflow-hidden">
-          <div className="p-4 border-b border-titanium-200 dark:border-titanium-800 flex flex-wrap items-center justify-between gap-3">
-            <div className="relative w-full sm:w-80">
-              <Search className="w-4 h-4 text-titanium-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={historySearch}
-                onChange={(e) => setHistorySearch(e.target.value)}
-                placeholder={`${t('voucherNo')}, ${t('customerName')}...`}
-                className="w-full pl-9 pr-3 py-1.5 text-sm bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-              />
+          <div className="p-4 border-b border-titanium-200 dark:border-titanium-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="relative w-full sm:w-80">
+                <Search className="w-4 h-4 text-titanium-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={historySearch}
+                  onChange={(e) => setHistorySearch(e.target.value)}
+                  placeholder={`${t('voucherNo')}, ${t('customerName')}...`}
+                  className="w-full pl-9 pr-3 py-1.5 text-sm bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                />
+              </div>
+              <div className="text-xs text-titanium-500 dark:text-titanium-400 font-mono-num">
+                {t('grandTotal')}:{' '}
+                <span className="font-semibold text-titanium-900 dark:text-titanium-50">
+                  {formatMMK(filteredSales.reduce((s, x) => s + x.total, 0))}
+                </span>
+              </div>
             </div>
-            <div className="text-xs text-titanium-500 dark:text-titanium-400 font-mono-num">
-              {t('grandTotal')}:{' '}
-              <span className="font-semibold text-titanium-900 dark:text-titanium-50">
-                {formatMMK(filteredSales.reduce((s, x) => s + x.total, 0))}
-              </span>
-            </div>
+            <DateFilterBar
+              compact
+              value={historyDateFilter}
+              onChange={setHistoryDateFilter}
+              lang={lang}
+              resultCount={filteredSales.length}
+              totalCount={sales.length}
+            />
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left">

@@ -52,6 +52,9 @@ export const translations = {
     todayCashOut: 'ယနေ့ ငွေထွက် (Cash-Out)',
     todayNetProfit: 'ယနေ့ အသားတင်အမြတ်',
     netCashFlow: 'လက်ကျန်ငွေစီးဆင်းမှု',
+    exportDailyPdf: 'PDF ထုတ်မည်',
+    dailyPdfSuccess: 'နေ့စဉ် အနှစ်ချုပ် PDF ထုတ်ပြီးပါပြီ။',
+    dailyPdfFailed: 'PDF ထုတ်ယူမှု မအောင်မြင်ပါ။',
 
     // POS & Sales
     posCounter: 'အရောင်းကောင်တာ',
@@ -235,8 +238,10 @@ export const translations = {
     markCancelled: 'ပယ်ဖျက်မည်',
 
     // Reports
+    dailySummaryReport: 'နေ့စဉ် အစီရင်ခံစာ',
     monthlySummary: 'လချုပ် အစီရင်ခံစာ',
     yearlySummary: 'နှစ်ချုပ် အစီရင်ခံစာ',
+    exportDailyCsv: 'နေ့စဉ် CSV ထုတ်မည်',
     exportMonthlyCsv: 'လချုပ် CSV ထုတ်မည်',
     exportYearlyCsv: 'နှစ်ချုပ် CSV ထုတ်မည်',
     exportSalesCsv: 'အရောင်းအသေးစိတ် CSV',
@@ -246,6 +251,19 @@ export const translations = {
     grossProfit: 'အကြမ်းအမြတ်',
     expensesCol: 'ကုန်ကျစရိတ်',
     netProfitCol: 'အသားတင်အမြတ်',
+
+    // Data Filters
+    filterAll: 'အားလုံး',
+    filterByDate: 'ရက်စွဲ',
+    filterByMonth: 'လအလိုက်',
+    filterByRange: 'ရက်အပိုင်းအခြား',
+    todayLabel: 'ယနေ့',
+    thisMonthLabel: 'ယခုလ',
+    fromDateLabel: 'မှ',
+    toDateLabel: 'ထိ',
+    clearFilter: 'အားလုံးပြန်ပြ',
+    filteredRecords: 'မှတ်တမ်း',
+    selectedPeriod: 'ရွေးချယ်ထားသော ကာလ',
 
     // Settings, Backup & Guide
     shopProfileTab: 'ဆိုင်အချက်အလက်',
@@ -406,6 +424,9 @@ export const translations = {
     todayCashOut: 'Total Cash-Out',
     todayNetProfit: 'Net Profit (Today)',
     netCashFlow: 'Net Cash Flow',
+    exportDailyPdf: 'Export PDF',
+    dailyPdfSuccess: 'Daily Summary PDF exported.',
+    dailyPdfFailed: 'PDF export failed.',
 
     // POS & Sales
     posCounter: 'POS Counter',
@@ -589,8 +610,10 @@ export const translations = {
     markCancelled: 'Cancel',
 
     // Reports
+    dailySummaryReport: 'Daily Report',
     monthlySummary: 'Monthly Summary',
     yearlySummary: 'Yearly Summary',
+    exportDailyCsv: 'Export Daily CSV',
     exportMonthlyCsv: 'Export Monthly CSV',
     exportYearlyCsv: 'Export Yearly CSV',
     exportSalesCsv: 'Export Detailed Sales CSV',
@@ -600,6 +623,19 @@ export const translations = {
     grossProfit: 'Gross Profit',
     expensesCol: 'Expenses',
     netProfitCol: 'Net Profit',
+
+    // Data Filters
+    filterAll: 'All',
+    filterByDate: 'By Date',
+    filterByMonth: 'By Month',
+    filterByRange: 'Date Range',
+    todayLabel: 'Today',
+    thisMonthLabel: 'This Month',
+    fromDateLabel: 'From',
+    toDateLabel: 'To',
+    clearFilter: 'Show All',
+    filteredRecords: 'records',
+    selectedPeriod: 'Selected Period',
 
     // Settings, Backup & Guide
     shopProfileTab: 'Shop Profile',

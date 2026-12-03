@@ -4,6 +4,12 @@ import type { Expense } from '../../types/pos';
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
 import { formatMMK, getTodayISO } from '../../lib/format';
+import {
+  DateFilterBar,
+  createDefaultDateFilter,
+  matchesDateFilter,
+  type DateFilterValue,
+} from '../DateFilterBar';
 
 const EXPENSE_CATEGORIES = ['Rent', 'Utilities', 'Staff', 'Transport', 'Packaging', 'Marketing', 'Misc'];
 
@@ -16,6 +22,9 @@ export const ExpensesView: React.FC = () => {
   const showActionsCol = canManage || canDeleteRecords;
 
   const [catFilter, setCatFilter] = useState('ALL');
+  const [dateFilter, setDateFilter] = useState<DateFilterValue>(() =>
+    createDefaultDateFilter('all')
+  );
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
 
@@ -62,9 +71,12 @@ export const ExpensesView: React.FC = () => {
   };
 
   const filtered = useMemo(() => {
-    if (catFilter === 'ALL') return expenses;
-    return expenses.filter((e) => e.category === catFilter);
-  }, [expenses, catFilter]);
+    return expenses.filter((e) => {
+      if (!matchesDateFilter(e.date, dateFilter)) return false;
+      if (catFilter !== 'ALL' && e.category !== catFilter) return false;
+      return true;
+    });
+  }, [expenses, catFilter, dateFilter]);
 
   const totalFiltered = filtered.reduce((s, e) => s + e.amount, 0);
 
@@ -97,6 +109,14 @@ export const ExpensesView: React.FC = () => {
           </button>
         )}
       </div>
+
+      <DateFilterBar
+        value={dateFilter}
+        onChange={setDateFilter}
+        lang={lang}
+        resultCount={filtered.length}
+        totalCount={expenses.length}
+      />
 
       <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-titanium-200 dark:border-titanium-800 flex items-center justify-between text-xs text-titanium-500 dark:text-titanium-400">

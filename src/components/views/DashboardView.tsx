@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -13,6 +13,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   CalendarCheck2,
+  FileDown,
   Lock,
   Plus,
   Receipt,
@@ -23,7 +24,14 @@ import {
 import type { NavTab, Sale } from '../../types/pos';
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
-import { formatMMK, getTodayISO } from '../../lib/format';
+import { exportElementToPdf, formatMMK, getTodayISO } from '../../lib/format';
+import {
+  DateFilterBar,
+  createDefaultDateFilter,
+  describeDateFilter,
+  matchesDateFilter,
+  type DateFilterValue,
+} from '../DateFilterBar';
 
 const EXPENSE_CATEGORIES = ['Rent', 'Utilities', 'Staff', 'Transport', 'Packaging', 'Marketing', 'Misc'];
 
@@ -37,6 +45,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenVoucher,
 }) => {
   const {
+    shop,
     products,
     sales,
     purchases,
@@ -46,6 +55,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     lang,
     darkMode,
     saveExpense,
+    showToast,
     effectivePermissions,
   } = usePos();
   const t = useT(lang);
@@ -57,7 +67,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const canQuickExpense = effectivePermissions.manageDebtsAndExpenses;
 
   const today = getTodayISO();
-  const currentMonth = today.slice(0, 7);
+  const [dateFilter, setDateFilter] = useState<DateFilterValue>(() =>
+    createDefaultDateFilter('day')
+  );
+  const activePeriodLabel = describeDateFilter(dateFilter, lang);
+  const activeMonth =
+    dateFilter.mode === 'month'
+      ? dateFilter.month || today.slice(0, 7)
+      : dateFilter.mode === 'day'
+      ? (dateFilter.date || today).slice(0, 7)
+      : today.slice(0, 7);
+
+  const dailyReportRef = useRef<HTMLDivElement>(null);
+  const [exportingDailyPdf, setExportingDailyPdf] = useState(false);
 
   // Quick Expense Modal State
   const [quickExpenseOpen, setQuickExpenseOpen] = useState(false);
@@ -67,6 +89,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [expAmount, setExpAmount] = useState('');
   const [expNote, setExpNote] = useState('');
   const [savingExpense, setSavingExpense] = useState(false);
+
+  const handleExportDailyPdf = async () => {
+    if (!dailyReportRef.current || exportingDailyPdf) return;
+    setExportingDailyPdf(true);
+    try {
+      const cleanShop =
+        (shop.shopName || 'LinPos').replace(/[^a-zA-Z0-9]/g, '_').slice(0, 24) || 'LinPos';
+      const fileSlug =
+        dateFilter.mode === 'all'
+          ? 'All_Time'
+          : dateFilter.mode === 'day'
+          ? dateFilter.date || today
+          : dateFilter.mode === 'month'
+          ? dateFilter.month || today.slice(0, 7)
+          : `${dateFilter.startDate || 'start'}_to_${dateFilter.endDate || 'end'}`;
+      await exportElementToPdf(
+        dailyReportRef.current,
+        `${cleanShop}_Summary_${fileSlug}.pdf`,
+        'invoice'
+      );
+      showToast(t('dailyPdfSuccess'));
+    } catch {
+      showToast(t('dailyPdfFailed'), 'error');
+    } finally {
+      setExportingDailyPdf(false);
+    }
+  };
 
   const openQuickExpense = () => {
     setExpDate(getTodayISO());
@@ -96,29 +145,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   const stats = useMemo(() => {
-    const todaySalesList = sales.filter((s) => s.date === today);
-    const todaySalesTotal = todaySalesList.reduce((sum, s) => sum + s.total, 0);
-    const todayCashIn = todaySalesList.reduce(
+    const filteredSalesList = sales.filter((s) => matchesDateFilter(s.date, dateFilter));
+    const filteredSalesTotal = filteredSalesList.reduce((sum, s) => sum + s.total, 0);
+    const filteredCashIn = filteredSalesList.reduce(
       (sum, s) => sum + Math.min(Number(s.paidAmount ?? s.total) || 0, Number(s.total) || 0),
       0
     );
-    const todayGrossProfit = todaySalesList.reduce((sum, s) => sum + s.profit, 0);
-    const todayExpensesTotal = expenses
-      .filter((e) => e.date === today)
-      .reduce((sum, e) => sum + e.amount, 0);
-    const todayPurchasesPaid = purchases
-      .filter((p) => p.date === today)
-      .reduce((sum, p) => sum + p.paidAmount, 0);
-    const todayCashOut = todayExpensesTotal + todayPurchasesPaid;
-    const todayNetProfit = todayGrossProfit - todayExpensesTotal;
-    const todayNetCashFlow = todayCashIn - todayCashOut;
+    const filteredGrossProfit = filteredSalesList.reduce((sum, s) => sum + s.profit, 0);
+    const filteredExpensesList = expenses.filter((e) => matchesDateFilter(e.date, dateFilter));
+    const filteredExpensesTotal = filteredExpensesList.reduce((sum, e) => sum + e.amount, 0);
+    const filteredPurchasesList = purchases.filter((p) => matchesDateFilter(p.date, dateFilter));
+    const filteredPurchasesPaid = filteredPurchasesList.reduce((sum, p) => sum + p.paidAmount, 0);
+    const filteredCashOut = filteredExpensesTotal + filteredPurchasesPaid;
+    const filteredNetProfit = filteredGrossProfit - filteredExpensesTotal;
+    const filteredNetCashFlow = filteredCashIn - filteredCashOut;
 
-    const monthSales = sales.filter((s) => s.date.startsWith(currentMonth));
+    const monthSales = sales.filter((s) => s.date.startsWith(activeMonth));
     const monthSalesTotal = monthSales.reduce((sum, s) => sum + s.total, 0);
     const monthGrossProfit = monthSales.reduce((sum, s) => sum + s.profit, 0);
 
     const monthExpensesTotal = expenses
-      .filter((e) => e.date.startsWith(currentMonth))
+      .filter((e) => e.date.startsWith(activeMonth))
       .reduce((sum, e) => sum + e.amount, 0);
 
     const netProfit = monthGrossProfit - monthExpensesTotal;
@@ -137,15 +184,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     ).length;
 
     return {
-      todayOrdersCount: todaySalesList.length,
-      todaySalesTotal,
-      todayCashIn,
-      todayExpensesTotal,
-      todayPurchasesPaid,
-      todayCashOut,
-      todayGrossProfit,
-      todayNetProfit,
-      todayNetCashFlow,
+      todaySalesList: filteredSalesList,
+      todayExpensesList: filteredExpensesList,
+      todayPurchasesList: filteredPurchasesList,
+      todayOrdersCount: filteredSalesList.length,
+      todaySalesTotal: filteredSalesTotal,
+      todayCashIn: filteredCashIn,
+      todayExpensesTotal: filteredExpensesTotal,
+      todayPurchasesPaid: filteredPurchasesPaid,
+      todayCashOut: filteredCashOut,
+      todayGrossProfit: filteredGrossProfit,
+      todayNetProfit: filteredNetProfit,
+      todayNetCashFlow: filteredNetCashFlow,
       monthSalesTotal,
       monthExpensesTotal,
       netProfit,
@@ -154,7 +204,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       totalPayable,
       activeDeliveries,
     };
-  }, [sales, purchases, expenses, products, debts, deliveries, today, currentMonth]);
+  }, [sales, purchases, expenses, products, debts, deliveries, dateFilter, activeMonth]);
 
   const monthlyChartData = useMemo(() => {
     const map = new Map<
@@ -162,7 +212,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       { month: string; revenue: number; profit: number; expense: number }
     >();
 
+    const chartUseFiltered = dateFilter.mode === 'month' || dateFilter.mode === 'range';
+
     for (const s of sales) {
+      if (chartUseFiltered && !matchesDateFilter(s.date, dateFilter)) continue;
       const m = s.date.slice(0, 7);
       const cur = map.get(m) || { month: m, revenue: 0, profit: 0, expense: 0 };
       cur.revenue += s.total;
@@ -171,6 +224,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
 
     for (const e of expenses) {
+      if (chartUseFiltered && !matchesDateFilter(e.date, dateFilter)) continue;
       const m = e.date.slice(0, 7);
       const cur = map.get(m) || { month: m, revenue: 0, profit: 0, expense: 0 };
       cur.expense += e.amount;
@@ -180,10 +234,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return Array.from(map.values())
       .sort((a, b) => a.month.localeCompare(b.month))
       .slice(-6);
-  }, [sales, expenses]);
+  }, [sales, expenses, dateFilter]);
+
+  const isTodaySelected = dateFilter.mode === 'day' && dateFilter.date === today;
 
   return (
     <div className="space-y-6 pb-20">
+      {/* Global Dashboard Data Filter (All / By Date / By Month / Range) */}
+      <DateFilterBar
+        value={dateFilter}
+        onChange={setDateFilter}
+        lang={lang}
+        resultCount={stats.todayOrdersCount}
+        totalCount={sales.length}
+      />
+
       {/* Primary KPI Strip */}
       <div
         className={`grid grid-cols-1 sm:grid-cols-2 ${
@@ -192,13 +257,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       >
         <div className="bg-gradient-to-br from-burgundy-800 via-burgundy-700 to-burgundy-900 dark:from-burgundy-800 dark:via-burgundy-900 dark:to-titanium-900 text-white border border-burgundy-700 dark:border-burgundy-700/70 rounded-xl p-5 shadow-md shadow-burgundy-900/15">
           <div className="text-xs font-medium text-burgundy-100">
-            {t('todaySales')}
+            {isTodaySelected
+              ? t('todaySales')
+              : `${t('revenue')} (${activePeriodLabel})`}
           </div>
           <div className="mt-2 text-2xl font-bold font-mono-num text-white">
             {formatMMK(stats.todaySalesTotal)}
           </div>
           <div className="mt-2 text-xs text-burgundy-100/90">
-            {sales.filter((s) => s.date === today).length} {t('orders')} · {today}
+            {stats.todayOrdersCount} {t('orders')} · {activePeriodLabel}
           </div>
         </div>
 
@@ -210,7 +277,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {formatMMK(stats.monthSalesTotal)}
           </div>
           <div className="mt-2 text-xs text-titanium-500 dark:text-titanium-400">
-            {currentMonth}
+            {activeMonth}
             {canViewExpenses && (
               <>
                 {' '}· {t('monthlyExpenses')}:{' '}
@@ -223,7 +290,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {canViewCostProfit && (
           <div className="bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl p-5 shadow-xs">
             <div className="text-xs font-medium text-titanium-500 dark:text-titanium-400">
-              {t('netProfit')} ({currentMonth})
+              {t('netProfit')} ({activeMonth})
             </div>
             <div
               className={`mt-2 text-2xl font-bold font-mono-num ${
@@ -276,24 +343,35 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {t('dailySummary')}
             </h2>
             <span className="text-xs font-mono-num text-titanium-500 dark:text-titanium-400">
-              · {today}
+              · {activePeriodLabel}
             </span>
           </div>
-          {canViewCashOut && (
-            <div className="text-xs text-titanium-600 dark:text-titanium-400 font-mono-num">
-              {t('netCashFlow')}:{' '}
-              <span
-                className={`font-semibold ${
-                  stats.todayNetCashFlow >= 0
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-red-700 dark:text-red-400'
-                }`}
-              >
-                {stats.todayNetCashFlow > 0 ? '+' : ''}
-                {formatMMK(stats.todayNetCashFlow)}
-              </span>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {canViewCashOut && (
+              <div className="text-xs text-titanium-600 dark:text-titanium-400 font-mono-num">
+                {t('netCashFlow')}:{' '}
+                <span
+                  className={`font-semibold ${
+                    stats.todayNetCashFlow >= 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-red-700 dark:text-red-400'
+                  }`}
+                >
+                  {stats.todayNetCashFlow > 0 ? '+' : ''}
+                  {formatMMK(stats.todayNetCashFlow)}
+                </span>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleExportDailyPdf()}
+              disabled={exportingDailyPdf}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-burgundy-800 dark:text-burgundy-200 bg-burgundy-50 hover:bg-burgundy-100 dark:bg-burgundy-950/70 dark:hover:bg-burgundy-900/70 border border-burgundy-200/80 dark:border-burgundy-800 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
+            >
+              <FileDown className="w-3.5 h-3.5 shrink-0" />
+              <span>{exportingDailyPdf ? '...' : t('exportDailyPdf')}</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-titanium-200/80 dark:divide-titanium-800">
@@ -644,7 +722,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-titanium-100 dark:divide-titanium-800">
-              {sales.slice(0, 6).map((sale) => (
+              {stats.todaySalesList.slice(0, 12).map((sale) => (
                 <tr
                   key={sale.id}
                   className="hover:bg-titanium-50/80 dark:hover:bg-titanium-800/40 transition-colors"
@@ -680,10 +758,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </td>
                 </tr>
               ))}
-              {sales.length === 0 && (
+              {stats.todaySalesList.length === 0 && (
                 <tr>
                   <td colSpan={canViewCostProfit ? 7 : 6} className="px-5 py-10 text-center text-titanium-500 dark:text-titanium-400">
-                    No sales recorded yet.
+                    {lang === 'my'
+                      ? `${activePeriodLabel} အတွက် အရောင်းစာရင်း မရှိသေးပါ။`
+                      : `No sales recorded for ${activePeriodLabel}.`}
                   </td>
                 </tr>
               )}
@@ -828,6 +908,220 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </form>
         </div>
       )}
+
+      {/* Offscreen Clean Printable A4 Daily Summary Report Sheet */}
+      <div className="fixed -left-[99999px] top-0 pointer-events-none" aria-hidden="true">
+        <div
+          ref={dailyReportRef}
+          className="w-[720px] bg-white text-slate-900 p-8 space-y-6"
+        >
+          {/* Report Header */}
+          <div className="flex items-start justify-between gap-6 pb-5 border-b-2 border-[#1738b5]">
+            <div className="space-y-1">
+              <div className="text-xl font-bold text-[#112a8c]">{shop.shopName}</div>
+              {shop.shopSubtitle && (
+                <div className="text-xs font-medium text-slate-600">{shop.shopSubtitle}</div>
+              )}
+              {(shop.phone || shop.address) && (
+                <div className="text-[11px] text-slate-500 pt-1 space-y-0.5">
+                  {shop.address && <div>{shop.address}</div>}
+                  {shop.phone && <div>Tel: {shop.phone}</div>}
+                </div>
+              )}
+            </div>
+            <div className="text-right space-y-1 shrink-0">
+              <div className="inline-block px-2.5 py-1 rounded bg-[#eef2ff] text-[#1738b5] text-[11px] font-bold tracking-wide uppercase">
+                {lang === 'my' ? 'နေ့စဉ် အနှစ်ချုပ် အစီရင်ခံစာ' : 'Daily Summary Report'}
+              </div>
+              <div className="text-sm font-bold font-mono-num text-slate-900 pt-1">
+                {t('selectedPeriod')}: {activePeriodLabel}
+              </div>
+              <div className="text-[11px] text-slate-500 font-mono-num">
+                {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              </div>
+            </div>
+          </div>
+
+          {/* Key Daily Summary Boxes */}
+          <div className="grid grid-cols-3 gap-4">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-1">
+              <div className="text-[11px] font-semibold text-emerald-800 uppercase">
+                {t('todayCashIn')}
+              </div>
+              <div className="text-lg font-bold font-mono-num text-emerald-700">
+                {formatMMK(stats.todayCashIn)}
+              </div>
+              <div className="text-[11px] text-slate-600">
+                {stats.todayOrdersCount} {t('orders')} · {t('todaySales')}: {formatMMK(stats.todaySalesTotal)}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 space-y-1">
+              <div className="text-[11px] font-semibold text-amber-800 uppercase">
+                {t('todayCashOut')}
+              </div>
+              <div className="text-lg font-bold font-mono-num text-amber-700">
+                {canViewCashOut ? formatMMK(stats.todayCashOut) : '••••••'}
+              </div>
+              <div className="text-[11px] text-slate-600">
+                {canViewCashOut
+                  ? `${canViewExpenses ? `${t('expensesCol')}: ${formatMMK(stats.todayExpensesTotal)}` : ''}${
+                      canViewExpenses && canViewPurchases ? ' · ' : ''
+                    }${canViewPurchases ? `${t('navPurchases')}: ${formatMMK(stats.todayPurchasesPaid)}` : ''}`
+                  : lang === 'my'
+                  ? 'Admin ခွင့်ပြုချက် လိုအပ်သည်'
+                  : 'Restricted'}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-1">
+              <div className="text-[11px] font-semibold text-[#1738b5] uppercase">
+                {t('todayNetProfit')}
+              </div>
+              <div
+                className={`text-lg font-bold font-mono-num ${
+                  !canViewCostProfit
+                    ? 'text-slate-400'
+                    : stats.todayNetProfit >= 0
+                    ? 'text-emerald-700'
+                    : 'text-red-700'
+                }`}
+              >
+                {canViewCostProfit ? formatMMK(stats.todayNetProfit) : '••••••'}
+              </div>
+              <div className="text-[11px] text-slate-600">
+                {canViewCostProfit
+                  ? `${t('grossProfit')}: ${formatMMK(stats.todayGrossProfit)} − ${formatMMK(stats.todayExpensesTotal)}`
+                  : lang === 'my'
+                  ? 'Admin ခွင့်ပြုချက် လိုအပ်သည်'
+                  : 'Restricted'}
+              </div>
+            </div>
+          </div>
+
+          {canViewCashOut && (
+            <div className="flex items-center justify-between px-4 py-2.5 rounded-lg bg-slate-100 border border-slate-200 text-xs">
+              <span className="font-semibold text-slate-700">{t('netCashFlow')}</span>
+              <span
+                className={`font-bold font-mono-num ${
+                  stats.todayNetCashFlow >= 0 ? 'text-emerald-700' : 'text-red-700'
+                }`}
+              >
+                {stats.todayNetCashFlow > 0 ? '+' : ''}
+                {formatMMK(stats.todayNetCashFlow)}
+              </span>
+            </div>
+          )}
+
+          {/* Today's Sales Ledger */}
+          <div className="space-y-2">
+            <div className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+              {t('todaySales')} ({stats.todaySalesList.length})
+            </div>
+            <table className="w-full text-xs text-left border border-slate-200 rounded-lg overflow-hidden">
+              <thead className="bg-slate-100 text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th className="px-3 py-2 font-semibold">{t('voucherNo')}</th>
+                  <th className="px-3 py-2 font-semibold">{t('customerName')}</th>
+                  <th className="px-3 py-2 font-semibold">{t('paymentMethod')}</th>
+                  <th className="px-3 py-2 font-semibold text-right">{t('grandTotal')}</th>
+                  <th className="px-3 py-2 font-semibold text-right">{t('paidAmount')}</th>
+                  {canViewCostProfit && (
+                    <th className="px-3 py-2 font-semibold text-right">{t('profit')}</th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {stats.todaySalesList.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={canViewCostProfit ? 6 : 5}
+                      className="px-3 py-4 text-center text-slate-500"
+                    >
+                      {lang === 'my' ? 'ယနေ့ အရောင်းစာရင်း မရှိသေးပါ။' : 'No sales recorded today.'}
+                    </td>
+                  </tr>
+                ) : (
+                  stats.todaySalesList.slice(0, 20).map((s) => (
+                    <tr key={s.id}>
+                      <td className="px-3 py-2 font-mono-num font-medium text-slate-900">
+                        {s.voucherNo}
+                      </td>
+                      <td className="px-3 py-2 text-slate-700">
+                        {s.customerName || t('walkInCustomer')}
+                      </td>
+                      <td className="px-3 py-2 uppercase text-slate-600">{s.paymentMethod}</td>
+                      <td className="px-3 py-2 text-right font-mono-num text-slate-900">
+                        {formatMMK(s.total)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono-num text-emerald-700">
+                        {formatMMK(Math.min(Number(s.paidAmount ?? s.total) || 0, Number(s.total) || 0))}
+                      </td>
+                      {canViewCostProfit && (
+                        <td className="px-3 py-2 text-right font-mono-num text-slate-700">
+                          {formatMMK(s.profit)}
+                        </td>
+                      )}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Today's Cash-Out Items (Expenses + Purchases) */}
+          {canViewCashOut &&
+            ((canViewExpenses && stats.todayExpensesList.length > 0) ||
+              (canViewPurchases && stats.todayPurchasesList.length > 0)) && (
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+                  {t('todayCashOut')}
+                </div>
+                <table className="w-full text-xs text-left border border-slate-200 rounded-lg overflow-hidden">
+                  <thead className="bg-slate-100 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="px-3 py-2 font-semibold">{t('category')}</th>
+                      <th className="px-3 py-2 font-semibold">{t('expenseTitle')}</th>
+                      <th className="px-3 py-2 font-semibold text-right">{t('amount')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {canViewExpenses &&
+                      stats.todayExpensesList.map((e) => (
+                        <tr key={e.id}>
+                          <td className="px-3 py-2 text-slate-600">{e.category}</td>
+                          <td className="px-3 py-2 text-slate-900">{e.title}</td>
+                          <td className="px-3 py-2 text-right font-mono-num font-medium text-amber-700">
+                            {formatMMK(e.amount)}
+                          </td>
+                        </tr>
+                      ))}
+                    {canViewPurchases &&
+                      stats.todayPurchasesList
+                        .filter((p) => p.paidAmount > 0)
+                        .map((p) => (
+                          <tr key={p.id}>
+                            <td className="px-3 py-2 text-slate-600">{t('navPurchases')}</td>
+                            <td className="px-3 py-2 text-slate-900">
+                              {p.refNo} · {p.supplierName || '-'}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono-num font-medium text-amber-700">
+                              {formatMMK(p.paidAmount)}
+                            </td>
+                          </tr>
+                        ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+          {/* Footer */}
+          <div className="pt-4 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
+            <span>{shop.receiptFooter || 'Lin Pos System'}</span>
+            <span className="font-mono-num">{activePeriodLabel}</span>
+          </div>
+        </div>
+      </div>
     </div>
   );
 };

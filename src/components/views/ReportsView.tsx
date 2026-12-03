@@ -12,6 +12,12 @@ import {
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
 import { exportToCsv, formatMMK, getTodayISO } from '../../lib/format';
+import {
+  DateFilterBar,
+  createDefaultDateFilter,
+  matchesDateFilter,
+  type DateFilterValue,
+} from '../DateFilterBar';
 
 interface SummaryRow {
   period: string;
@@ -30,13 +36,26 @@ export const ReportsView: React.FC = () => {
   const canViewCostProfit = effectivePermissions.viewCostAndProfit;
   const canViewExpenses = effectivePermissions.viewExpenses || canViewCostProfit;
 
-  const [mode, setMode] = useState<'monthly' | 'yearly'>('monthly');
+  const [mode, setMode] = useState<'daily' | 'monthly' | 'yearly'>('monthly');
+  const [dateFilter, setDateFilter] = useState<DateFilterValue>(() =>
+    createDefaultDateFilter('all')
+  );
+
+  const filteredSales = useMemo(
+    () => sales.filter((s) => matchesDateFilter(s.date, dateFilter)),
+    [sales, dateFilter]
+  );
+
+  const filteredExpenses = useMemo(
+    () => expenses.filter((e) => matchesDateFilter(e.date, dateFilter)),
+    [expenses, dateFilter]
+  );
 
   const summaryRows = useMemo<SummaryRow[]>(() => {
     const map = new Map<string, SummaryRow>();
-    const keyLen = mode === 'monthly' ? 7 : 4;
+    const keyLen = mode === 'daily' ? 10 : mode === 'monthly' ? 7 : 4;
 
-    for (const s of sales) {
+    for (const s of filteredSales) {
       const period = s.date.slice(0, keyLen);
       const row = map.get(period) || {
         period,
@@ -54,7 +73,7 @@ export const ReportsView: React.FC = () => {
       map.set(period, row);
     }
 
-    for (const e of expenses) {
+    for (const e of filteredExpenses) {
       const period = e.date.slice(0, keyLen);
       const row = map.get(period) || {
         period,
@@ -72,7 +91,7 @@ export const ReportsView: React.FC = () => {
     return Array.from(map.values())
       .map((r) => ({ ...r, netProfit: r.grossProfit - r.expenses }))
       .sort((a, b) => b.period.localeCompare(a.period));
-  }, [sales, expenses, mode]);
+  }, [filteredSales, filteredExpenses, mode]);
 
   const totals = useMemo(
     () =>
@@ -116,14 +135,16 @@ export const ReportsView: React.FC = () => {
       ...(canViewCostProfit ? [totals.netProfit] : []),
     ]);
     const cleanShop = shop.shopName.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 24) || 'Shop';
+    const modeLabel = mode === 'daily' ? 'Daily' : mode === 'monthly' ? 'Monthly' : 'Yearly';
+    const modeLabelMy = mode === 'daily' ? 'နေ့စဉ်' : mode === 'monthly' ? 'လချုပ်' : 'နှစ်ချုပ်';
     exportToCsv(
-      `${cleanShop}_${mode === 'monthly' ? 'Monthly' : 'Yearly'}_Report_${getTodayISO()}.csv`,
+      `${cleanShop}_${modeLabel}_Report_${getTodayISO()}.csv`,
       headers,
       rows
     );
     showToast(
       lang === 'my'
-        ? `${mode === 'monthly' ? 'လချုပ်' : 'နှစ်ချုပ်'} CSV ဖိုင် ဒေါင်းလုဒ်လုပ်ပြီးပါပြီ။`
+        ? `${modeLabelMy} CSV ဖိုင် ဒေါင်းလုဒ်လုပ်ပြီးပါပြီ။`
         : 'Summary CSV exported.'
     );
   };
@@ -142,7 +163,7 @@ export const ReportsView: React.FC = () => {
       t('paidAmount'),
       ...(canViewCostProfit ? [`${t('cogs')} (MMK)`, `${t('profit')} (MMK)`] : []),
     ];
-    const rows = sales.map((s) => [
+    const rows = filteredSales.map((s) => [
       s.voucherNo,
       s.date,
       s.customerName || 'Walk-in',
@@ -159,8 +180,8 @@ export const ReportsView: React.FC = () => {
     exportToCsv(`${cleanShop}_Sales_Accounting_${getTodayISO()}.csv`, headers, rows);
     showToast(
       lang === 'my'
-        ? `အရောင်းစာရင်း (${sales.length} ခု) CSV ဖိုင် ဒေါင်းလုဒ်လုပ်ပြီးပါပြီ။`
-        : `Exported ${sales.length} sales records to CSV.`
+        ? `အရောင်းစာရင်း (${filteredSales.length} ခု) CSV ဖိုင် ဒေါင်းလုဒ်လုပ်ပြီးပါပြီ။`
+        : `Exported ${filteredSales.length} sales records to CSV.`
     );
   };
 
@@ -171,6 +192,16 @@ export const ReportsView: React.FC = () => {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex items-center gap-1 p-1 bg-titanium-200/70 dark:bg-titanium-800 rounded-lg">
+          <button
+            onClick={() => setMode('daily')}
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              mode === 'daily'
+                ? 'bg-white dark:bg-titanium-900 text-burgundy-800 dark:text-burgundy-200 shadow-xs'
+                : 'text-titanium-600 dark:text-titanium-400 hover:text-titanium-900 dark:hover:text-titanium-50'
+            }`}
+          >
+            {t('dailySummaryReport')}
+          </button>
           <button
             onClick={() => setMode('monthly')}
             className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
@@ -199,7 +230,11 @@ export const ReportsView: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-lg whitespace-nowrap transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
-            {mode === 'monthly' ? t('exportMonthlyCsv') : t('exportYearlyCsv')}
+            {mode === 'daily'
+              ? t('exportDailyCsv')
+              : mode === 'monthly'
+              ? t('exportMonthlyCsv')
+              : t('exportYearlyCsv')}
           </button>
           <button
             onClick={handleExportSalesDetailCsv}
@@ -211,11 +246,24 @@ export const ReportsView: React.FC = () => {
         </div>
       </div>
 
+      {/* Data Filter Bar */}
+      <DateFilterBar
+        value={dateFilter}
+        onChange={setDateFilter}
+        lang={lang}
+        resultCount={filteredSales.length}
+        totalCount={sales.length}
+      />
+
       {/* Chart */}
       <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-5">
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-sm font-semibold text-titanium-900 dark:text-titanium-50">
-            {mode === 'monthly' ? t('monthlySummary') : t('yearlySummary')}
+            {mode === 'daily'
+              ? t('dailySummaryReport')
+              : mode === 'monthly'
+              ? t('monthlySummary')
+              : t('yearlySummary')}
           </h3>
           <span className="text-xs font-mono-num text-titanium-500 dark:text-titanium-400">MMK (Ks)</span>
         </div>
