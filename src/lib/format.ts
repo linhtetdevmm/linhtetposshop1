@@ -41,21 +41,41 @@ export function generateDocId(prefix: string): string {
 }
 
 /**
- * Export tabular rows to CSV with UTF-8 BOM (\uFEFF) so Myanmar Unicode
- * displays cleanly in Microsoft Excel, LibreOffice, and Google Sheets.
+ * Export tabular rows to strictly aligned RFC-4180 CSV with UTF-8 BOM (\uFEFF)
+ * so Myanmar Unicode displays cleanly in Excel, WPS Office, LibreOffice, and Google Sheets.
  */
 export function exportToCsv(filename: string, headers: string[], rows: (string | number)[][]) {
+  const colCount = headers.length;
+
+  const normalizeText = (raw: string): string =>
+    raw
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
   const escapeCell = (cell: string | number) => {
-    const str = String(cell ?? '');
-    if (/[",\n\r]/.test(str)) {
+    if (typeof cell === 'number') {
+      return Number.isFinite(cell) ? String(cell) : '0';
+    }
+    let str = normalizeText(String(cell ?? ''));
+    if (/^[=+@]/.test(str)) {
+      str = `'${str}`;
+    }
+    if (/[",]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }
     return str;
   };
 
+  const normalizedHeaders = headers.map((h) => normalizeText(String(h ?? '')));
+  const normalizedRows = rows.map((row) => {
+    const padded = Array.from({ length: colCount }, (_, idx) => row[idx] ?? '');
+    return padded.map(escapeCell).join(',');
+  });
+
   const csvLines = [
-    headers.map(escapeCell).join(','),
-    ...rows.map((row) => row.map(escapeCell).join(',')),
+    normalizedHeaders.map(escapeCell).join(','),
+    ...normalizedRows,
   ];
 
   const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], {
@@ -69,7 +89,124 @@ export function exportToCsv(filename: string, headers: string[], rows: (string |
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 2500);
+}
+
+export interface ExcelExportColumn {
+  header: string;
+  widthPx?: number;
+  align?: 'left' | 'center' | 'right';
+  type?: 'text' | 'number';
+}
+
+/**
+ * Export a neatly formatted Excel (.xls) workbook with explicit column widths,
+ * separated report title block, styled table headers, borders, and a total footer row.
+ */
+export function exportToExcelSpreadsheet(options: {
+  filename: string;
+  sheetName: string;
+  title: string;
+  subtitle?: string;
+  columns: ExcelExportColumn[];
+  rows: (string | number)[][];
+  hasTotalRow?: boolean;
+}) {
+  const escapeHtml = (val: string | number): string =>
+    String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const colCount = options.columns.length;
+  const colDefs = options.columns
+    .map((c) => `<col width="${c.widthPx ?? 130}" style="width:${c.widthPx ?? 130}px;" />`)
+    .join('');
+
+  const headerCells = options.columns
+    .map(
+      (c) =>
+        `<th style="background:#1738b5;color:#ffffff;font-weight:bold;padding:10px 12px;border:1px solid #0d2069;text-align:${
+          c.align ?? (c.type === 'number' ? 'right' : 'left')
+        };white-space:nowrap;">${escapeHtml(c.header)}</th>`
+    )
+    .join('');
+
+  const bodyRows = options.rows
+    .map((row, rowIdx) => {
+      const isTotal = Boolean(options.hasTotalRow && rowIdx === options.rows.length - 1);
+      const bg = isTotal ? '#eef4ff' : rowIdx % 2 === 1 ? '#f8fafc' : '#ffffff';
+      const weight = isTotal ? 'bold' : 'normal';
+      const borderTop = isTotal ? '2px solid #1738b5' : '1px solid #cbd5e1';
+
+      const cells = options.columns
+        .map((col, colIdx) => {
+          const raw = row[colIdx] ?? '';
+          const align = col.align ?? (col.type === 'number' ? 'right' : 'left');
+          const isNumeric = col.type === 'number' && raw !== '' && Number.isFinite(Number(raw));
+          const formatted = isNumeric ? Number(raw).toLocaleString('en-US') : escapeHtml(raw);
+          const msoFormat = isNumeric
+            ? `mso-number-format:'#,##0';`
+            : `mso-number-format:'\\@';`;
+          return `<td style="background:${bg};font-weight:${weight};padding:8px 12px;border:1px solid #cbd5e1;border-top:${borderTop};text-align:${align};vertical-align:middle;${msoFormat}">${formatted}</td>`;
+        })
+        .join('');
+      return `<tr>${cells}</tr>`;
+    })
+    .join('');
+
+  const subtitleRow = options.subtitle
+    ? `<tr><td colspan="${colCount}" style="font-size:11pt;color:#475569;padding:4px 0 12px 0;border:none;">${escapeHtml(
+        options.subtitle
+      )}</td></tr>`
+    : '';
+
+  const html = `<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" lang="my">
+<head>
+  <meta charset="UTF-8" />
+  <!--[if gte mso 9]>
+  <xml>
+    <x:ExcelWorkbook>
+      <x:ExcelWorksheets>
+        <x:ExcelWorksheet>
+          <x:Name>${escapeHtml(options.sheetName.slice(0, 31))}</x:Name>
+          <x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions>
+        </x:ExcelWorksheet>
+      </x:ExcelWorksheets>
+    </x:ExcelWorkbook>
+  </xml>
+  <![endif]-->
+  <style>
+    body { font-family: "Pyidaungsu", "Myanmar Text", "Segoe UI", sans-serif; font-size: 11pt; color: #0f172a; }
+    table { border-collapse: collapse; }
+  </style>
+</head>
+<body>
+  <table>
+    ${colDefs}
+    <tr><td colspan="${colCount}" style="font-size:15pt;font-weight:bold;color:#112a8c;padding:8px 0 4px 0;border:none;">${escapeHtml(
+    options.title
+  )}</td></tr>
+    ${subtitleRow}
+    <thead><tr>${headerCells}</tr></thead>
+    <tbody>${bodyRows}</tbody>
+  </table>
+</body>
+</html>`;
+
+  const blob = new Blob(['\uFEFF' + html], {
+    type: 'application/vnd.ms-excel;charset=utf-8;',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = options.filename.endsWith('.xls') ? options.filename : `${options.filename}.xls`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 2500);
 }
 
 let cachedFontEmbedCssPromise: Promise<string> | null = null;

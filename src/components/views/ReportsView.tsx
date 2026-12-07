@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download } from 'lucide-react';
+import { Download, FileSpreadsheet } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -11,7 +11,13 @@ import {
 } from 'recharts';
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
-import { exportToCsv, formatMMK, getTodayISO } from '../../lib/format';
+import {
+  exportToCsv,
+  exportToExcelSpreadsheet,
+  formatMMK,
+  getTodayISO,
+  type ExcelExportColumn,
+} from '../../lib/format';
 import {
   DateFilterBar,
   createDefaultDateFilter,
@@ -109,37 +115,57 @@ export const ReportsView: React.FC = () => {
     [summaryRows]
   );
 
-  const handleExportSummaryCsv = () => {
-    const headers = [
-      t('period'),
-      t('orderCount'),
-      `${t('revenue')} (MMK)`,
-      ...(canViewCostProfit ? [`${t('cogs')} (MMK)`, `${t('grossProfit')} (MMK)`] : []),
-      ...(canViewExpenses ? [`${t('expensesCol')} (MMK)`] : []),
-      ...(canViewCostProfit ? [`${t('netProfitCol')} (MMK)`] : []),
+  const buildSummaryDataset = () => {
+    const columns: ExcelExportColumn[] = [
+      { header: lang === 'my' ? 'စဉ်' : 'No.', widthPx: 55, align: 'center', type: 'number' },
+      { header: t('period'), widthPx: 120, align: 'left', type: 'text' },
+      { header: t('orderCount'), widthPx: 110, align: 'right', type: 'number' },
+      { header: `${t('revenue')} (MMK)`, widthPx: 145, align: 'right', type: 'number' },
+      ...(canViewCostProfit
+        ? [
+            { header: `${t('cogs')} (MMK)`, widthPx: 145, align: 'right' as const, type: 'number' as const },
+            { header: `${t('grossProfit')} (MMK)`, widthPx: 145, align: 'right' as const, type: 'number' as const },
+          ]
+        : []),
+      ...(canViewExpenses
+        ? [{ header: `${t('expensesCol')} (MMK)`, widthPx: 145, align: 'right' as const, type: 'number' as const }]
+        : []),
+      ...(canViewCostProfit
+        ? [{ header: `${t('netProfitCol')} (MMK)`, widthPx: 150, align: 'right' as const, type: 'number' as const }]
+        : []),
     ];
-    const rows = summaryRows.map((r) => [
+
+    const rows: (string | number)[][] = summaryRows.map((r, idx) => [
+      idx + 1,
       r.period,
       r.orders,
-      r.revenue,
-      ...(canViewCostProfit ? [r.cogs, r.grossProfit] : []),
-      ...(canViewExpenses ? [r.expenses] : []),
-      ...(canViewCostProfit ? [r.netProfit] : []),
+      Math.round(r.revenue),
+      ...(canViewCostProfit ? [Math.round(r.cogs), Math.round(r.grossProfit)] : []),
+      ...(canViewExpenses ? [Math.round(r.expenses)] : []),
+      ...(canViewCostProfit ? [Math.round(r.netProfit)] : []),
     ]);
+
     rows.push([
-      'TOTAL',
+      '',
+      lang === 'my' ? 'စုစုပေါင်း (TOTAL)' : 'TOTAL',
       totals.orders,
-      totals.revenue,
-      ...(canViewCostProfit ? [totals.cogs, totals.grossProfit] : []),
-      ...(canViewExpenses ? [totals.expenses] : []),
-      ...(canViewCostProfit ? [totals.netProfit] : []),
+      Math.round(totals.revenue),
+      ...(canViewCostProfit ? [Math.round(totals.cogs), Math.round(totals.grossProfit)] : []),
+      ...(canViewExpenses ? [Math.round(totals.expenses)] : []),
+      ...(canViewCostProfit ? [Math.round(totals.netProfit)] : []),
     ]);
+
+    return { columns, rows };
+  };
+
+  const handleExportSummaryCsv = () => {
+    const { columns, rows } = buildSummaryDataset();
     const cleanShop = shop.shopName.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 24) || 'Shop';
     const modeLabel = mode === 'daily' ? 'Daily' : mode === 'monthly' ? 'Monthly' : 'Yearly';
     const modeLabelMy = mode === 'daily' ? 'နေ့စဉ်' : mode === 'monthly' ? 'လချုပ်' : 'နှစ်ချုပ်';
     exportToCsv(
       `${cleanShop}_${modeLabel}_Report_${getTodayISO()}.csv`,
-      headers,
+      columns.map((c) => c.header),
       rows
     );
     showToast(
@@ -149,39 +175,161 @@ export const ReportsView: React.FC = () => {
     );
   };
 
-  const handleExportSalesDetailCsv = () => {
-    const headers = [
-      t('voucherNo'),
-      t('date'),
-      t('customerName'),
-      t('customerPhone'),
-      t('paymentMethod'),
-      t('itemCol'),
-      `${t('subtotal')} (MMK)`,
-      `${t('discount')} (MMK)`,
-      `${t('grandTotal')} (MMK)`,
-      t('paidAmount'),
-      ...(canViewCostProfit ? [`${t('cogs')} (MMK)`, `${t('profit')} (MMK)`] : []),
-    ];
-    const rows = filteredSales.map((s) => [
-      s.voucherNo,
-      s.date,
-      s.customerName || 'Walk-in',
-      s.customerPhone || '',
-      s.paymentMethod,
-      s.items.map((i) => `${i.name} x${i.qty}`).join(' | '),
-      s.subtotal,
-      s.discount,
-      s.total,
-      s.paidAmount,
-      ...(canViewCostProfit ? [s.totalCost, s.profit] : []),
-    ]);
+  const handleExportSummaryExcel = () => {
+    const { columns, rows } = buildSummaryDataset();
     const cleanShop = shop.shopName.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 24) || 'Shop';
-    exportToCsv(`${cleanShop}_Sales_Accounting_${getTodayISO()}.csv`, headers, rows);
+    const modeLabel = mode === 'daily' ? 'Daily' : mode === 'monthly' ? 'Monthly' : 'Yearly';
+    const modeTitle =
+      mode === 'daily'
+        ? t('dailySummaryReport')
+        : mode === 'monthly'
+        ? t('monthlySummary')
+        : t('yearlySummary');
+    exportToExcelSpreadsheet({
+      filename: `${cleanShop}_${modeLabel}_Report_${getTodayISO()}.xls`,
+      sheetName: `${modeLabel} Report`,
+      title: `${shop.shopName} — ${modeTitle}`,
+      subtitle: `${lang === 'my' ? 'ထုတ်ယူသည့်ရက်စွဲ' : 'Exported'}: ${getTodayISO()}`,
+      columns,
+      rows,
+      hasTotalRow: true,
+    });
+    showToast(
+      lang === 'my' ? 'Excel (.xls) ဖိုင် ဒေါင်းလုဒ်လုပ်ပြီးပါပြီ။' : 'Excel report exported.'
+    );
+  };
+
+  const formatPaymentLabel = (pm: string): string => {
+    if (pm === 'kbzpay') return 'KBZPay';
+    if (pm === 'wavepay') return 'WavePay';
+    if (pm === 'credit') return lang === 'my' ? 'အကြွေး (Credit)' : 'Credit';
+    return lang === 'my' ? 'ငွေသား (Cash)' : 'Cash';
+  };
+
+  const buildSalesDetailDataset = () => {
+    const columns: ExcelExportColumn[] = [
+      { header: lang === 'my' ? 'စဉ်' : 'No.', widthPx: 55, align: 'center', type: 'number' },
+      { header: t('voucherNo'), widthPx: 145, align: 'left', type: 'text' },
+      { header: t('date'), widthPx: 110, align: 'center', type: 'text' },
+      { header: t('customerName'), widthPx: 140, align: 'left', type: 'text' },
+      { header: t('customerPhone'), widthPx: 120, align: 'left', type: 'text' },
+      { header: t('paymentMethod'), widthPx: 120, align: 'center', type: 'text' },
+      { header: lang === 'my' ? 'အရေအတွက်' : 'Qty', widthPx: 80, align: 'right', type: 'number' },
+      { header: t('itemCol'), widthPx: 260, align: 'left', type: 'text' },
+      { header: `${t('subtotal')} (MMK)`, widthPx: 135, align: 'right', type: 'number' },
+      { header: `${t('discount')} (MMK)`, widthPx: 125, align: 'right', type: 'number' },
+      { header: `${t('grandTotal')} (MMK)`, widthPx: 140, align: 'right', type: 'number' },
+      { header: `${t('paidAmount')} (MMK)`, widthPx: 140, align: 'right', type: 'number' },
+      {
+        header: lang === 'my' ? 'လက်ကျန်ငွေ (MMK)' : 'Balance Due (MMK)',
+        widthPx: 140,
+        align: 'right',
+        type: 'number',
+      },
+      ...(canViewCostProfit
+        ? [
+            { header: `${t('cogs')} (MMK)`, widthPx: 135, align: 'right' as const, type: 'number' as const },
+            { header: `${t('profit')} (MMK)`, widthPx: 135, align: 'right' as const, type: 'number' as const },
+          ]
+        : []),
+      { header: t('note'), widthPx: 160, align: 'left', type: 'text' },
+    ];
+
+    let sumQty = 0;
+    let sumSubtotal = 0;
+    let sumDiscount = 0;
+    let sumTotal = 0;
+    let sumPaid = 0;
+    let sumBalance = 0;
+    let sumCogs = 0;
+    let sumProfit = 0;
+
+    const sorted = [...filteredSales].sort((a, b) => b.date.localeCompare(a.date));
+    const rows: (string | number)[][] = sorted.map((s, idx) => {
+      const qtyTotal = s.items.reduce((acc, it) => acc + (Number(it.qty) || 0), 0);
+      const balance = Math.max(0, Math.round(s.total - s.paidAmount));
+      sumQty += qtyTotal;
+      sumSubtotal += Math.round(s.subtotal);
+      sumDiscount += Math.round(s.discount);
+      sumTotal += Math.round(s.total);
+      sumPaid += Math.round(s.paidAmount);
+      sumBalance += balance;
+      sumCogs += Math.round(s.totalCost);
+      sumProfit += Math.round(s.profit);
+
+      return [
+        idx + 1,
+        s.voucherNo,
+        s.date,
+        s.customerName || (lang === 'my' ? 'လက်လီဝယ်သူ' : 'Walk-in'),
+        s.customerPhone || '',
+        formatPaymentLabel(s.paymentMethod),
+        qtyTotal,
+        s.items.map((i) => `${i.name} (x${i.qty})`).join(' / '),
+        Math.round(s.subtotal),
+        Math.round(s.discount),
+        Math.round(s.total),
+        Math.round(s.paidAmount),
+        balance,
+        ...(canViewCostProfit ? [Math.round(s.totalCost), Math.round(s.profit)] : []),
+        s.note || '',
+      ];
+    });
+
+    if (rows.length > 0) {
+      rows.push([
+        '',
+        lang === 'my' ? 'စုစုပေါင်း (TOTAL)' : 'TOTAL',
+        '',
+        '',
+        '',
+        '',
+        sumQty,
+        `${sorted.length} ${lang === 'my' ? 'ဘောင်ချာ' : 'vouchers'}`,
+        sumSubtotal,
+        sumDiscount,
+        sumTotal,
+        sumPaid,
+        sumBalance,
+        ...(canViewCostProfit ? [sumCogs, sumProfit] : []),
+        '',
+      ]);
+    }
+
+    return { columns, rows, count: sorted.length };
+  };
+
+  const handleExportSalesDetailCsv = () => {
+    const { columns, rows, count } = buildSalesDetailDataset();
+    const cleanShop = shop.shopName.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 24) || 'Shop';
+    exportToCsv(
+      `${cleanShop}_Sales_Accounting_${getTodayISO()}.csv`,
+      columns.map((c) => c.header),
+      rows
+    );
     showToast(
       lang === 'my'
-        ? `အရောင်းစာရင်း (${filteredSales.length} ခု) CSV ဖိုင် ဒေါင်းလုဒ်လုပ်ပြီးပါပြီ။`
-        : `Exported ${filteredSales.length} sales records to CSV.`
+        ? `အရောင်းစာရင်း (${count} ခု) CSV ဖိုင် ဒေါင်းလုဒ်လုပ်ပြီးပါပြီ။`
+        : `Exported ${count} sales records to CSV.`
+    );
+  };
+
+  const handleExportSalesDetailExcel = () => {
+    const { columns, rows, count } = buildSalesDetailDataset();
+    const cleanShop = shop.shopName.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 24) || 'Shop';
+    exportToExcelSpreadsheet({
+      filename: `${cleanShop}_Sales_Accounting_${getTodayISO()}.xls`,
+      sheetName: 'Sales Accounting',
+      title: `${shop.shopName} — ${lang === 'my' ? 'အရောင်းအသေးစိတ် စာရင်းချုပ်' : 'Detailed Sales Accounting'}`,
+      subtitle: `${lang === 'my' ? 'စုစုပေါင်း ဘောင်ချာ' : 'Vouchers'}: ${count} · ${lang === 'my' ? 'ထုတ်ယူသည့်ရက်စွဲ' : 'Exported'}: ${getTodayISO()}`,
+      columns,
+      rows,
+      hasTotalRow: rows.length > 0,
+    });
+    showToast(
+      lang === 'my'
+        ? `အရောင်းစာရင်း (${count} ခု) Excel ဖိုင် ဒေါင်းလုဒ်လုပ်ပြီးပါပြီ။`
+        : `Exported ${count} sales records to Excel.`
     );
   };
 
@@ -226,6 +374,13 @@ export const ReportsView: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           <button
+            onClick={handleExportSummaryExcel}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 rounded-lg whitespace-nowrap transition-colors"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            {lang === 'my' ? 'Excel (.xls) ထုတ်မည်' : 'Export Excel (.xls)'}
+          </button>
+          <button
             onClick={handleExportSummaryCsv}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-lg whitespace-nowrap transition-colors"
           >
@@ -235,6 +390,13 @@ export const ReportsView: React.FC = () => {
               : mode === 'monthly'
               ? t('exportMonthlyCsv')
               : t('exportYearlyCsv')}
+          </button>
+          <button
+            onClick={handleExportSalesDetailExcel}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 rounded-lg whitespace-nowrap transition-colors"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            {lang === 'my' ? 'အရောင်းအသေးစိတ် Excel' : 'Detailed Sales Excel'}
           </button>
           <button
             onClick={handleExportSalesDetailCsv}
