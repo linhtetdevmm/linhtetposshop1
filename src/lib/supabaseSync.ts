@@ -272,10 +272,15 @@ export async function signUpWithSupabaseEmail(
   if (!supabase) {
     return { ok: false, error: 'Supabase is not configured.' };
   }
+  const redirectOrigin =
+    typeof window !== 'undefined' && window.location.origin.startsWith('http')
+      ? window.location.origin
+      : 'https://linpos.linhtetit.org';
   const { data, error } = await supabase.auth.signUp({
     email: email.trim().toLowerCase(),
     password,
     options: {
+      emailRedirectTo: `${redirectOrigin}/`,
       data: {
         full_name: (displayName || '').trim() || email.trim().split('@')[0],
       },
@@ -1175,6 +1180,49 @@ export async function deleteSupabaseStaff(
 
 // ---------- Bulk Push / Pull Helpers ----------
 
+function shortShopPrefix(shopId: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < shopId.length; i += 1) {
+    hash ^= shopId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `s${(hash >>> 0).toString(36)}`;
+}
+
+function makeScopedRecordId(shopId: string, rawId: string): string {
+  const prefix = `${shortShopPrefix(shopId)}_`;
+  const cleaned = String(rawId || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 128);
+  const base = cleaned || `rec_${Date.now()}`;
+  if (base.startsWith(prefix)) return base.slice(0, 128);
+  return `${prefix}${base}`.slice(0, 128);
+}
+
+function isPkOrRlsCollision(message: string): boolean {
+  return /row-level security|duplicate key|unique constraint|23505|42501/i.test(message);
+}
+
+async function upsertInChunks(
+  supabase: SupabaseClient,
+  table: string,
+  rows: Record<string, unknown>[],
+  chunkSize: number,
+  fallbackRows?: Record<string, unknown>[]
+): Promise<{ error: { message: string } | null }> {
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const chunk = rows.slice(i, i + chunkSize);
+    let { error } = await supabase.from(table).upsert(chunk as never[]);
+    if (error && fallbackRows && /image_url|PGRST204/i.test(error.message)) {
+      const fbChunk = fallbackRows.slice(i, i + chunkSize);
+      const retry = await supabase.from(table).upsert(fbChunk as never[]);
+      error = retry.error;
+    }
+    if (error) return { error };
+  }
+  return { error: null };
+}
+
 export async function pushPosDataDirectToSupabase(
   payload: SupabaseSyncPayload
 ): Promise<{ ok: boolean; error?: string }> {
@@ -1187,52 +1235,64 @@ export async function pushPosDataDirectToSupabase(
     };
   }
 
-  const { ownerId, shop, products, sales, purchases, stockLogs, debts, expenses, deliveries } =
-    payload;
+  const runPush = async (source: SupabaseSyncPayload, forceScopedIds = false) => {
+    const { ownerId, shop, products, sales, purchases, stockLogs, debts, expenses, deliveries } =
+      source;
 
-  try {
+    const productIdMap = new Map<string, string>();
+    const mapId = (rawId: string, idx: number, prefix: string) => {
+      const base =
+        String(rawId || '')
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 120) || `${prefix}_${Date.now()}_${idx}`;
+      return forceScopedIds ? makeScopedRecordId(ownerId, base) : base;
+    };
+
     if (shop) {
       const shopRes = await upsertSupabaseShop(ownerId, shop);
       if (!shopRes.ok) throw new Error(`pos_shops: ${shopRes.error}`);
     }
 
     if (products.length > 0) {
-      const baseRows = products.map((p) => ({
-        id: String(p.id),
-        owner_id: ownerId,
-        sku: String(p.sku || ''),
-        name: String(p.name || ''),
-        category: String(p.category || ''),
-        unit: String(p.unit || 'pcs'),
-        cost_price: Number(p.costPrice || 0),
-        margin_percent: Number(p.marginPercent || 0),
-        sell_price: Number(p.sellPrice || 0),
-        stock: Number(p.stock || 0),
-        min_stock: Number(p.minStock || 5),
-        updated_at: new Date().toISOString(),
-      }));
+      const baseRows = products.map((p, idx) => {
+        const nextId = mapId(p.id, idx, 'prod');
+        if (p.id) productIdMap.set(String(p.id), nextId);
+        return {
+          id: nextId,
+          owner_id: ownerId,
+          sku: String(p.sku || `SKU-${idx + 1}`),
+          name: String(p.name || `Item ${idx + 1}`),
+          category: String(p.category || 'General'),
+          unit: String(p.unit || 'pcs'),
+          cost_price: Number(p.costPrice || 0),
+          margin_percent: Number(p.marginPercent || 0),
+          sell_price: Number(p.sellPrice || 0),
+          stock: Number(p.stock || 0),
+          min_stock: Number(p.minStock || 5),
+          updated_at: new Date().toISOString(),
+        };
+      });
       const rowsWithImg = baseRows.map((row, idx) => ({
         ...row,
         image_url: typeof products[idx]?.imageUrl === 'string' ? products[idx].imageUrl : '',
       }));
-      let { error } = await supabase.from('pos_products').upsert(rowsWithImg);
-      if (error && /image_url|PGRST204/i.test(error.message)) {
-        const retry = await supabase.from('pos_products').upsert(baseRows);
-        error = retry.error;
-      }
+      const { error } = await upsertInChunks(supabase, 'pos_products', rowsWithImg, 20, baseRows);
       if (error) throw new Error(`pos_products: ${error.message}`);
     }
 
     if (sales.length > 0) {
-      const rows = sales.map((s) => ({
-        id: String(s.id),
+      const rows = sales.map((s, idx) => ({
+        id: mapId(s.id, idx, 'sale'),
         owner_id: ownerId,
         voucher_no: String(s.voucherNo || ''),
         date: String(s.date || ''),
         customer_name: String(s.customerName || ''),
         customer_phone: String(s.customerPhone || ''),
         payment_method: String(s.paymentMethod || 'cash'),
-        items: s.items || [],
+        items: (s.items || []).map((item) => ({
+          ...item,
+          productId: productIdMap.get(String(item.productId || '')) || String(item.productId || ''),
+        })),
         subtotal: Number(s.subtotal || 0),
         discount: Number(s.discount || 0),
         total: Number(s.total || 0),
@@ -1242,33 +1302,36 @@ export async function pushPosDataDirectToSupabase(
         note: String(s.note || ''),
         updated_at: new Date().toISOString(),
       }));
-      const { error } = await supabase.from('pos_sales').upsert(rows);
+      const { error } = await upsertInChunks(supabase, 'pos_sales', rows, 100);
       if (error) throw new Error(`pos_sales: ${error.message}`);
     }
 
     if (purchases.length > 0) {
-      const rows = purchases.map((p) => ({
-        id: String(p.id),
+      const rows = purchases.map((p, idx) => ({
+        id: mapId(p.id, idx, 'pur'),
         owner_id: ownerId,
         ref_no: String(p.refNo || ''),
         date: String(p.date || ''),
         supplier_name: String(p.supplierName || ''),
-        items: p.items || [],
+        items: (p.items || []).map((item) => ({
+          ...item,
+          productId: productIdMap.get(String(item.productId || '')) || String(item.productId || ''),
+        })),
         total_amount: Number(p.totalAmount || 0),
         paid_amount: Number(p.paidAmount || 0),
         status: String(p.status || 'paid'),
         note: String(p.note || ''),
         updated_at: new Date().toISOString(),
       }));
-      const { error } = await supabase.from('pos_purchases').upsert(rows);
+      const { error } = await upsertInChunks(supabase, 'pos_purchases', rows, 100);
       if (error) throw new Error(`pos_purchases: ${error.message}`);
     }
 
     if (stockLogs.length > 0) {
-      const rows = stockLogs.map((l) => ({
-        id: String(l.id),
+      const rows = stockLogs.map((l, idx) => ({
+        id: mapId(l.id, idx, 'log'),
         owner_id: ownerId,
-        product_id: String(l.productId || ''),
+        product_id: productIdMap.get(String(l.productId || '')) || String(l.productId || ''),
         product_name: String(l.productName || ''),
         type: String(l.type || 'adjust'),
         quantity: Number(l.quantity || 0),
@@ -1277,13 +1340,13 @@ export async function pushPosDataDirectToSupabase(
         reason: String(l.reason || ''),
         date: String(l.date || ''),
       }));
-      const { error } = await supabase.from('pos_stock_logs').upsert(rows);
+      const { error } = await upsertInChunks(supabase, 'pos_stock_logs', rows, 120);
       if (error) throw new Error(`pos_stock_logs: ${error.message}`);
     }
 
     if (debts.length > 0) {
-      const rows = debts.map((d) => ({
-        id: String(d.id),
+      const rows = debts.map((d, idx) => ({
+        id: mapId(d.id, idx, 'debt'),
         owner_id: ownerId,
         type: String(d.type || 'receivable'),
         party_name: String(d.partyName || ''),
@@ -1297,13 +1360,13 @@ export async function pushPosDataDirectToSupabase(
         note: String(d.note || ''),
         updated_at: new Date().toISOString(),
       }));
-      const { error } = await supabase.from('pos_debts').upsert(rows);
+      const { error } = await upsertInChunks(supabase, 'pos_debts', rows, 120);
       if (error) throw new Error(`pos_debts: ${error.message}`);
     }
 
     if (expenses.length > 0) {
-      const rows = expenses.map((e) => ({
-        id: String(e.id),
+      const rows = expenses.map((e, idx) => ({
+        id: mapId(e.id, idx, 'exp'),
         owner_id: ownerId,
         date: String(e.date || ''),
         category: String(e.category || ''),
@@ -1312,13 +1375,13 @@ export async function pushPosDataDirectToSupabase(
         note: String(e.note || ''),
         updated_at: new Date().toISOString(),
       }));
-      const { error } = await supabase.from('pos_expenses').upsert(rows);
+      const { error } = await upsertInChunks(supabase, 'pos_expenses', rows, 120);
       if (error) throw new Error(`pos_expenses: ${error.message}`);
     }
 
     if (deliveries.length > 0) {
-      const rows = deliveries.map((d) => ({
-        id: String(d.id),
+      const rows = deliveries.map((d, idx) => ({
+        id: mapId(d.id, idx, 'deliv'),
         owner_id: ownerId,
         voucher_no: String(d.voucherNo || ''),
         date: String(d.date || ''),
@@ -1332,21 +1395,40 @@ export async function pushPosDataDirectToSupabase(
         note: String(d.note || ''),
         updated_at: new Date().toISOString(),
       }));
-      const { error } = await supabase.from('pos_deliveries').upsert(rows);
+      const { error } = await upsertInChunks(supabase, 'pos_deliveries', rows, 120);
       if (error) throw new Error(`pos_deliveries: ${error.message}`);
     }
+  };
 
+  try {
+    await runPush(payload, false);
     return { ok: true };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Supabase sync failed.';
-    if (msg.toLowerCase().includes('row-level security')) {
+    const firstMsg = err instanceof Error ? err.message : 'Supabase sync failed.';
+    if (isPkOrRlsCollision(firstMsg) && !firstMsg.startsWith('pos_shops:')) {
+      try {
+        await runPush(payload, true);
+        return { ok: true };
+      } catch (retryErr) {
+        const retryMsg = retryErr instanceof Error ? retryErr.message : firstMsg;
+        if (retryMsg.toLowerCase().includes('row-level security')) {
+          return {
+            ok: false,
+            error:
+              'Supabase RLS Policy Blocked: Please verify your license is active or run supabase_schema.sql in Supabase SQL Editor.',
+          };
+        }
+        return { ok: false, error: retryMsg };
+      }
+    }
+    if (firstMsg.toLowerCase().includes('row-level security')) {
       return {
         ok: false,
         error:
           'Supabase RLS Policy Blocked: Please copy the SQL + RLS Schema from Settings and run it in Supabase SQL Editor.',
       };
     }
-    return { ok: false, error: msg };
+    return { ok: false, error: firstMsg };
   }
 }
 

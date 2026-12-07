@@ -75,9 +75,25 @@
     text-rendering: optimizeLegibility;
   }
 
+  html[data-font-scale="large"] {
+    font-size: 19.5px;
+  }
+
+  html[data-font-scale="xlarge"] {
+    font-size: 21.5px;
+  }
+
   @media (min-width: 640px) {
     html {
       font-size: 18px;
+    }
+
+    html[data-font-scale="large"] {
+      font-size: 20px;
+    }
+
+    html[data-font-scale="xlarge"] {
+      font-size: 22px;
     }
   }
 

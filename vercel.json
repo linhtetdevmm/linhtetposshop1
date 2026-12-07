@@ -20,5 +20,29 @@
       "source": "/((?!api/|__/|assets/|fonts/|manifest\\.webmanifest$|sw\\.js$|registerSW\\.js$|dev-sw\\.js|workbox-|icon\\.svg$|pwa-|apple-touch-icon\\.png$).*)",
       "destination": "/index.html"
     }
+  ],
+  "headers": [
+    {
+      "source": "/(sw\\.js|registerSW\\.js|manifest\\.webmanifest)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        }
+      ]
+    }
   ]
 }

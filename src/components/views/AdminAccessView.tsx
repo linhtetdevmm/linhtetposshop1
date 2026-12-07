@@ -82,7 +82,7 @@ const DURATION_PRESETS = [
   { days: 365, my: '၁ နှစ် (၃၆၅ ရက်)', en: '1 Year' },
 ];
 
-const FIXED_KEY_SHARE_URL = 'https://linposdev.myanmarmuslimlibrary.org';
+const FIXED_KEY_SHARE_URL = 'https://linpos.linhtetit.org';
 
 function buildKeyLink(passCode?: string, includePassQuery = true): string {
   if (includePassQuery && passCode) {

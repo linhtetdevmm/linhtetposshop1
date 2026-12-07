@@ -1,4 +1,5 @@
 export type Language = 'my' | 'en';
+export type FontScaleLevel = 'normal' | 'large' | 'xlarge';
 
 export type NavTab =
   | 'dashboard'
@@ -413,6 +414,7 @@ export interface Delivery {
 export interface PosBackupPayload {
   version: string;
   exportedAt: string;
+  sourceShopId?: string;
   shop: Omit<ShopSettings, 'ownerId' | 'createdAt' | 'updatedAt'>;
   products: Omit<Product, 'ownerId' | 'createdAt' | 'updatedAt'>[];
   sales: Omit<Sale, 'ownerId' | 'createdAt' | 'updatedAt'>[];

@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  onAuthStateChanged,
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
@@ -14,21 +15,74 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+export const WORKSPACE_SCOPES = [
+  'https://www.googleapis.com/auth/drive',
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/spreadsheets.readonly',
+] as const;
+
+function isBlockedOrSupabaseAuthDomain(host: string): boolean {
+  const lower = host.toLowerCase();
+  if (!lower || lower === 'localhost' || lower.startsWith('127.0.0.1')) return true;
+  if (
+    lower.endsWith('.supabase.co') ||
+    lower.endsWith('.supabase.in') ||
+    lower.endsWith('.supabase.net') ||
+    lower.includes('supabase.')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function parseHostnameSafe(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    return new URL(withProto).host;
+  } catch {
+    return trimmed.replace(/^https?:\/\//i, '').split('/')[0] || '';
+  }
+}
+
 function resolveAuthDomain(): string {
   const envDomain = (
     import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined
   )?.trim();
-  if (
-    envDomain === 'auto' &&
-    typeof window !== 'undefined' &&
-    window.location.hostname !== 'localhost' &&
-    window.location.hostname !== '127.0.0.1'
-  ) {
-    return window.location.host;
+
+  const currentHost = typeof window !== 'undefined' ? window.location.host : '';
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isLocalOrPreviewHost =
+    !currentHostname ||
+    currentHostname === 'localhost' ||
+    currentHostname === '127.0.0.1' ||
+    currentHostname.endsWith('.run.app');
+
+  if (envDomain === 'auto') {
+    if (!isLocalOrPreviewHost && currentHost && !isBlockedOrSupabaseAuthDomain(currentHost)) {
+      return currentHost;
+    }
+    return firebaseConfig.authDomain;
   }
-  if (envDomain && envDomain !== 'auto') {
-    return envDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+
+  if (envDomain) {
+    const parsedHost = parseHostnameSafe(envDomain);
+    if (!parsedHost || isBlockedOrSupabaseAuthDomain(parsedHost)) {
+      return firebaseConfig.authDomain;
+    }
+    if (
+      isLocalOrPreviewHost &&
+      !parsedHost.endsWith('.firebaseapp.com') &&
+      !parsedHost.endsWith('.web.app')
+    ) {
+      return firebaseConfig.authDomain;
+    }
+    return parsedHost;
   }
+
   return firebaseConfig.authDomain;
 }
 
@@ -39,6 +93,10 @@ const app = initializeApp({
   authDomain: activeAuthDomain,
 });
 
+const configuredDatabaseId = (
+  firebaseConfig as { firestoreDatabaseId?: string }
+).firestoreDatabaseId;
+
 // Use persistent local IndexedDB cache for instant offline-first POS speed
 export const db = initializeFirestore(
   app,
@@ -47,16 +105,91 @@ export const db = initializeFirestore(
       tabManager: persistentMultipleTabManager(),
     }),
   },
-  firebaseConfig.firestoreDatabaseId
+  configuredDatabaseId
 );
 
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+export const workspaceGoogleProvider = new GoogleAuthProvider();
+WORKSPACE_SCOPES.forEach((scope) => {
+  workspaceGoogleProvider.addScope(scope);
+});
+workspaceGoogleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// In-memory only cache for Google Workspace OAuth access token (never persisted to localStorage/sessionStorage)
+let cachedWorkspaceAccessToken: string | null = null;
+let isWorkspaceSigningIn = false;
+const workspaceTokenListeners = new Set<(token: string | null) => void>();
+
+function notifyWorkspaceTokenListeners() {
+  workspaceTokenListeners.forEach((cb) => {
+    try {
+      cb(cachedWorkspaceAccessToken);
+    } catch {
+      // Ignore listener error
+    }
+  });
+}
+
+onAuthStateChanged(auth, (user) => {
+  if (!user && !isWorkspaceSigningIn) {
+    if (cachedWorkspaceAccessToken !== null) {
+      cachedWorkspaceAccessToken = null;
+      notifyWorkspaceTokenListeners();
+    }
+  }
+});
+
+export function getWorkspaceAccessToken(): string | null {
+  return cachedWorkspaceAccessToken;
+}
+
+export function clearWorkspaceAccessToken(): void {
+  if (cachedWorkspaceAccessToken !== null) {
+    cachedWorkspaceAccessToken = null;
+    notifyWorkspaceTokenListeners();
+  }
+}
+
+export function subscribeWorkspaceAccessToken(
+  listener: (token: string | null) => void
+): () => void {
+  workspaceTokenListeners.add(listener);
+  listener(cachedWorkspaceAccessToken);
+  return () => {
+    workspaceTokenListeners.delete(listener);
+  };
+}
+
+export async function signInWithGoogleWorkspace(): Promise<{
+  email: string | null;
+  displayName: string | null;
+  accessToken: string;
+}> {
+  isWorkspaceSigningIn = true;
+  try {
+    const result = await signInWithPopup(auth, workspaceGoogleProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Failed to obtain Google Workspace access token.');
+    }
+    cachedWorkspaceAccessToken = credential.accessToken;
+    notifyWorkspaceTokenListeners();
+    return {
+      email: result.user.email,
+      displayName: result.user.displayName,
+      accessToken: credential.accessToken,
+    };
+  } finally {
+    isWorkspaceSigningIn = false;
+  }
+}
+
 export const firebaseProjectInfo = {
   projectId: firebaseConfig.projectId,
-  databaseId: firebaseConfig.firestoreDatabaseId,
+  databaseId: configuredDatabaseId || '(default)',
   authDomain: activeAuthDomain,
 };
 
@@ -126,9 +259,17 @@ async function testConnection() {
 void testConnection();
 
 export async function signInWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
+  const result = await signInWithPopup(auth, googleProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (credential?.accessToken) {
+    cachedWorkspaceAccessToken = credential.accessToken;
+    notifyWorkspaceTokenListeners();
+  }
+  return result;
 }
 
 export async function signOutUser() {
+  cachedWorkspaceAccessToken = null;
+  notifyWorkspaceTokenListeners();
   return signOut(auth);
 }

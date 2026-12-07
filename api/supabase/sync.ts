@@ -131,6 +131,23 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       if (error) throw new Error(`pos_shops: ${error.message}`);
     }
 
+    const upsertChunks = async (
+      table: string,
+      rows: Record<string, unknown>[],
+      chunkSize: number,
+      fallbackRows?: Record<string, unknown>[]
+    ) => {
+      for (let i = 0; i < rows.length; i += chunkSize) {
+        const chunk = rows.slice(i, i + chunkSize);
+        let { error } = await supabase.from(table).upsert(chunk);
+        if (error && fallbackRows && /image_url|PGRST204/i.test(error.message)) {
+          const retry = await supabase.from(table).upsert(fallbackRows.slice(i, i + chunkSize));
+          error = retry.error;
+        }
+        if (error) throw new Error(`${table}: ${error.message}`);
+      }
+    };
+
     if (Array.isArray(products) && products.length > 0) {
       const baseRows = products.map((p) => ({
         id: String(p.id),
@@ -150,12 +167,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         ...row,
         image_url: typeof products[idx]?.imageUrl === 'string' ? products[idx].imageUrl : '',
       }));
-      let { error } = await supabase.from('pos_products').upsert(rowsWithImg);
-      if (error && /image_url|PGRST204/i.test(error.message)) {
-        const retry = await supabase.from('pos_products').upsert(baseRows);
-        error = retry.error;
-      }
-      if (error) throw new Error(`pos_products: ${error.message}`);
+      await upsertChunks('pos_products', rowsWithImg, 25, baseRows);
     }
 
     if (Array.isArray(sales) && sales.length > 0) {
@@ -177,8 +189,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         note: String(s.note || ''),
         updated_at: new Date().toISOString(),
       }));
-      const { error } = await supabase.from('pos_sales').upsert(rows);
-      if (error) throw new Error(`pos_sales: ${error.message}`);
+      await upsertChunks('pos_sales', rows, 120);
     }
 
     if (Array.isArray(purchases) && purchases.length > 0) {
@@ -195,8 +206,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         note: String(p.note || ''),
         updated_at: new Date().toISOString(),
       }));
-      const { error } = await supabase.from('pos_purchases').upsert(rows);
-      if (error) throw new Error(`pos_purchases: ${error.message}`);
+      await upsertChunks('pos_purchases', rows, 120);
     }
 
     if (Array.isArray(stockLogs) && stockLogs.length > 0) {
@@ -212,8 +222,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         reason: String(l.reason || ''),
         date: String(l.date || ''),
       }));
-      const { error } = await supabase.from('pos_stock_logs').upsert(rows);
-      if (error) throw new Error(`pos_stock_logs: ${error.message}`);
+      await upsertChunks('pos_stock_logs', rows, 120);
     }
 
     if (Array.isArray(debts) && debts.length > 0) {
@@ -232,8 +241,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         note: String(d.note || ''),
         updated_at: new Date().toISOString(),
       }));
-      const { error } = await supabase.from('pos_debts').upsert(rows);
-      if (error) throw new Error(`pos_debts: ${error.message}`);
+      await upsertChunks('pos_debts', rows, 120);
     }
 
     if (Array.isArray(expenses) && expenses.length > 0) {
@@ -247,8 +255,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         note: String(e.note || ''),
         updated_at: new Date().toISOString(),
       }));
-      const { error } = await supabase.from('pos_expenses').upsert(rows);
-      if (error) throw new Error(`pos_expenses: ${error.message}`);
+      await upsertChunks('pos_expenses', rows, 120);
     }
 
     if (Array.isArray(deliveries) && deliveries.length > 0) {
@@ -267,8 +274,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         note: String(d.note || ''),
         updated_at: new Date().toISOString(),
       }));
-      const { error } = await supabase.from('pos_deliveries').upsert(rows);
-      if (error) throw new Error(`pos_deliveries: ${error.message}`);
+      await upsertChunks('pos_deliveries', rows, 120);
     }
 
     return res.status(200).json({

@@ -50,6 +50,7 @@ import {
   type Delivery,
   type DeliveryStatus,
   type Expense,
+  type FontScaleLevel,
   type Language,
   type OperatorRole,
   type PaymentMethod,
@@ -84,6 +85,7 @@ import {
   verifyPinHash,
 } from '../lib/accessControl';
 import { sanitizeProductImageUrl } from '../lib/imageUtils';
+import type { ParsedSheetProductInput } from '../lib/googleWorkspace';
 import {
   checkClientSupabaseHealth,
   configureRuntimeSupabaseAnonKey,
@@ -195,6 +197,9 @@ interface PosContextValue {
   setLang: (lang: Language) => void;
   darkMode: boolean;
   toggleDarkMode: () => void;
+  fontScale: FontScaleLevel;
+  setFontScale: (level: FontScaleLevel) => void;
+  cycleFontScale: () => void;
   integrations: IntegrationStatus;
   cloudHealth: CloudHealthInfo;
   refreshCloudHealth: (force?: boolean) => Promise<void>;
@@ -255,6 +260,9 @@ interface PosContextValue {
     product: Omit<Product, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
     existingId?: string
   ) => Promise<void>;
+  importProductsBatch: (
+    items: ParsedSheetProductInput[]
+  ) => Promise<{ added: number; updated: number }>;
   deleteProduct: (id: string) => Promise<void>;
 
   createSale: (payload: {
@@ -367,7 +375,7 @@ interface PosContextValue {
 
   // Backup, Restore, Telegram, Supabase
   exportBackupJson: () => void;
-  restoreBackupJson: (backup: PosBackupPayload) => Promise<void>;
+  restoreBackupJson: (backup: PosBackupPayload) => Promise<boolean>;
   sendTelegramMessage: (
     message: string,
     options?: { botToken?: string; chatId?: string; quiet?: boolean }
@@ -671,6 +679,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     return localStorage.getItem('shwepos_theme') === 'dark';
   });
+  const [fontScale, setFontScaleState] = useState<FontScaleLevel>(() => {
+    const saved = localStorage.getItem('shwepos_font_scale');
+    const level: FontScaleLevel =
+      saved === 'large' || saved === 'xlarge' ? saved : 'normal';
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.fontScale = level;
+    }
+    return level;
+  });
   const [integrations, setIntegrations] = useState<IntegrationStatus>(() => {
     const clientSupa = isClientSupabaseConfigured();
     return {
@@ -846,6 +863,32 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       root.classList.remove('dark');
     }
   }, [darkMode]);
+
+  const setFontScale = useCallback((next: FontScaleLevel) => {
+    setFontScaleState(next);
+    try {
+      localStorage.setItem('shwepos_font_scale', next);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const cycleFontScale = useCallback(() => {
+    setFontScaleState((prev) => {
+      const next: FontScaleLevel =
+        prev === 'normal' ? 'large' : prev === 'large' ? 'xlarge' : 'normal';
+      try {
+        localStorage.setItem('shwepos_font_scale', next);
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.fontScale = fontScale;
+  }, [fontScale]);
 
   // Live backend & Supabase health probe (Same-Origin Proxy + Static Web Client Direct fallback)
   const refreshCloudHealth = useCallback(async (force = false) => {
@@ -4759,6 +4802,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const payload: PosBackupPayload = {
       version: '1.0',
       exportedAt: new Date().toISOString(),
+      sourceShopId: activeShopId,
       shop: stripMeta(shop as unknown as Record<string, unknown>) as PosBackupPayload['shop'],
       products: products.map((p) =>
         stripMeta(p as unknown as Record<string, unknown>)
@@ -4793,106 +4837,445 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 2500);
     showToast(lang === 'my' ? 'Backup ဖိုင် ဒေါင်းလုဒ်လုပ်ပြီးပါပြီ။' : 'Backup JSON downloaded.');
-  }, [shop, products, sales, purchases, stockLogs, debts, expenses, deliveries, activeRole, effectivePermissions.viewSettings, denyPermission, lang, showToast]);
+  }, [activeShopId, shop, products, sales, purchases, stockLogs, debts, expenses, deliveries, activeRole, effectivePermissions.viewSettings, denyPermission, lang, showToast]);
 
   const restoreBackupJson = useCallback(
-    async (backup: PosBackupPayload) => {
+    async (rawInput: PosBackupPayload): Promise<boolean> => {
       if (activeRole !== 'admin' && !effectivePermissions.viewSettings) {
         denyPermission();
-        return;
+        return false;
       }
       const uid = activeShopId;
-      if (!backup || !backup.shop || !Array.isArray(backup.products)) {
-        showToast(lang === 'my' ? 'Backup ဖိုင်ပုံစံ မမှန်ကန်ပါ။' : 'Invalid backup JSON file.', 'error');
-        return;
+      const wrapped = rawInput as unknown as { data?: PosBackupPayload } | null;
+      const backup: PosBackupPayload | null =
+        wrapped && wrapped.data && wrapped.data.shop ? wrapped.data : rawInput;
+
+      if (
+        !backup ||
+        typeof backup !== 'object' ||
+        !backup.shop ||
+        (!Array.isArray(backup.products) && !Array.isArray(backup.sales))
+      ) {
+        showToast(
+          lang === 'my'
+            ? 'Backup ဖိုင်ပုံစံ မမှန်ကန်ပါ (shop / products မပါဝင်ပါ)။'
+            : 'Invalid backup JSON structure.',
+          'error'
+        );
+        return false;
       }
 
-      const nextShopTelegramToken = clampString(backup.shop.telegramBotToken, 200);
-      const nextShopTelegramChatId = clampString(backup.shop.telegramChatId, 100);
-      if (nextShopTelegramToken || nextShopTelegramChatId) {
+      const rawProducts = Array.isArray(backup.products) ? backup.products : [];
+      const rawSales = Array.isArray(backup.sales) ? backup.sales : [];
+      const rawPurchases = Array.isArray(backup.purchases) ? backup.purchases : [];
+      const rawLogs = Array.isArray(backup.stockLogs) ? backup.stockLogs : [];
+      const rawDebts = Array.isArray(backup.debts) ? backup.debts : [];
+      const rawExpenses = Array.isArray(backup.expenses) ? backup.expenses : [];
+      const rawDeliveries = Array.isArray(backup.deliveries) ? backup.deliveries : [];
+
+      const hasSeedIds =
+        rawProducts.some((p) => String(p?.id || '').startsWith('prod_rice')) ||
+        rawSales.some((s) => /^sale_100\d$/.test(String(s?.id || '')));
+
+      const shopOwnerFallback = (backup.shop as { ownerId?: unknown }).ownerId;
+      const sourceShopId =
+        typeof backup.sourceShopId === 'string' && backup.sourceShopId.trim()
+          ? backup.sourceShopId.trim()
+          : typeof shopOwnerFallback === 'string'
+          ? shopOwnerFallback.trim()
+          : '';
+
+      const shouldScopeIds =
+        Boolean(user) &&
+        (isBranchShopId(uid) ||
+          (sourceShopId !== '' && sourceShopId !== uid) ||
+          sourceShopId === 'local_demo' ||
+          hasSeedIds);
+
+      let shopHash = 2166136261;
+      for (let i = 0; i < uid.length; i += 1) {
+        shopHash ^= uid.charCodeAt(i);
+        shopHash = Math.imul(shopHash, 16777619);
+      }
+      const shopPrefix = `s${(shopHash >>> 0).toString(36)}_`;
+
+      const allocateId = (
+        rawId: string | undefined,
+        idx: number,
+        prefix: string,
+        usedIds: Set<string>
+      ): string => {
+        const cleaned = sanitizeId(String(rawId || `${prefix}_${Date.now()}_${idx}`));
+        let candidate =
+          shouldScopeIds && !cleaned.startsWith(shopPrefix)
+            ? sanitizeId(`${shopPrefix}${cleaned}`)
+            : cleaned;
+        if (usedIds.has(candidate)) {
+          candidate = sanitizeId(`${candidate}_${idx}`);
+        }
+        while (usedIds.has(candidate)) {
+          candidate = sanitizeId(`${prefix}_${Date.now()}_${idx}_${usedIds.size}`);
+        }
+        usedIds.add(candidate);
+        return candidate;
+      };
+
+      const nextShop: ShopSettings = {
+        ownerId: uid,
+        shopName: clampString(backup.shop.shopName, 120, 'My Shop') || 'My Shop',
+        shopSubtitle: clampString(backup.shop.shopSubtitle, 160),
+        phone: clampString(backup.shop.phone, 40),
+        address: clampString(backup.shop.address, 240),
+        receiptFooter: clampString(backup.shop.receiptFooter, 240),
+        currency: 'MMK',
+        defaultMarginPercent: clampNumber(backup.shop.defaultMarginPercent ?? 20, 0, 1000),
+        telegramEnabled: Boolean(backup.shop.telegramEnabled),
+        telegramBotToken: clampString(backup.shop.telegramBotToken, 200),
+        telegramChatId: clampString(backup.shop.telegramChatId, 100),
+      };
+
+      if (nextShop.telegramBotToken || nextShop.telegramChatId) {
         saveShopTelegramPrefs(uid, {
-          botToken: nextShopTelegramToken,
-          chatId: nextShopTelegramChatId,
-          enabled: Boolean(backup.shop.telegramEnabled),
+          botToken: nextShop.telegramBotToken || '',
+          chatId: nextShop.telegramChatId || '',
+          enabled: Boolean(nextShop.telegramEnabled),
         });
       }
 
+      const usedProductIds = new Set<string>();
+      const productIdMap = new Map<string, string>();
+      const normalizedProducts: Product[] = rawProducts.map((p, idx) => {
+        const oldId = String(p?.id || '');
+        const nextId = allocateId(oldId, idx, 'prod', usedProductIds);
+        if (oldId) productIdMap.set(oldId, nextId);
+        return {
+          id: nextId,
+          ownerId: uid,
+          sku: clampString(p?.sku, 64) || `SKU-${idx + 1}`,
+          name: clampString(p?.name, 140) || `Item ${idx + 1}`,
+          category: clampString(p?.category, 64) || 'General',
+          unit: clampString(p?.unit, 32) || 'pcs',
+          costPrice: clampNumber(p?.costPrice, 0, 1000000000),
+          marginPercent: clampNumber(p?.marginPercent, 0, 10000),
+          sellPrice: clampNumber(p?.sellPrice, 0, 1000000000),
+          stock: clampNumber(p?.stock, -1000000, 100000000),
+          minStock: clampNumber(p?.minStock, 0, 10000000),
+          imageUrl: sanitizeProductImageUrl(p?.imageUrl),
+        };
+      });
+
+      const usedSaleIds = new Set<string>();
+      const normalizedSales: Sale[] = rawSales
+        .map((s, idx) => {
+          const safeItems: SaleItem[] = Array.isArray(s?.items)
+            ? s.items.slice(0, 100).map((it) => {
+                const legacy = it as unknown as {
+                  sellPrice?: number;
+                  subtotal?: number;
+                };
+                const qty = clampNumber(it?.qty, 0, 1000000);
+                const unitPrice = clampNumber(
+                  it?.unitPrice ?? legacy?.sellPrice,
+                  0,
+                  1000000000
+                );
+                const lineTotal = clampNumber(
+                  it?.lineTotal ?? legacy?.subtotal ?? qty * unitPrice,
+                  0,
+                  1000000000
+                );
+                return {
+                  productId:
+                    productIdMap.get(String(it?.productId || '')) ||
+                    sanitizeId(String(it?.productId || 'general')),
+                  sku: clampString(it?.sku, 64),
+                  name: clampString(it?.name, 140) || 'Item',
+                  unit: clampString(it?.unit, 32) || 'pcs',
+                  qty,
+                  costPrice: clampNumber(it?.costPrice, 0, 1000000000),
+                  unitPrice,
+                  lineTotal,
+                };
+              })
+            : [];
+          if (safeItems.length === 0) return null;
+          const pm: PaymentMethod = ['cash', 'kbzpay', 'wavepay', 'credit'].includes(
+            String(s?.paymentMethod)
+          )
+            ? (s.paymentMethod as PaymentMethod)
+            : 'cash';
+          return {
+            id: allocateId(s?.id, idx, 'sale', usedSaleIds),
+            ownerId: uid,
+            voucherNo: clampString(s?.voucherNo, 48) || `INV-${idx + 1}`,
+            date: sanitizeDate(String(s?.date || '')),
+            customerName: clampString(s?.customerName, 120),
+            customerPhone: clampString(s?.customerPhone, 40),
+            paymentMethod: pm,
+            items: safeItems,
+            subtotal: clampNumber(s?.subtotal, 0),
+            discount: clampNumber(s?.discount, 0),
+            total: clampNumber(s?.total, 0),
+            totalCost: clampNumber(s?.totalCost, 0),
+            profit: Number.isFinite(Number(s?.profit)) ? Number(s.profit) : 0,
+            paidAmount: clampNumber(s?.paidAmount, 0),
+            note: clampString(s?.note, 240),
+          } as Sale;
+        })
+        .filter((s): s is Sale => s !== null);
+
+      const usedPurchaseIds = new Set<string>();
+      const normalizedPurchases: Purchase[] = rawPurchases
+        .map((p, idx) => {
+          const safeItems: PurchaseItem[] = Array.isArray(p?.items)
+            ? p.items.slice(0, 100).map((it) => {
+                const legacy = it as unknown as { subtotal?: number };
+                const qty = clampNumber(it?.qty, 0, 1000000);
+                const costPrice = clampNumber(it?.costPrice, 0, 1000000000);
+                const lineTotal = clampNumber(
+                  it?.lineTotal ?? legacy?.subtotal ?? qty * costPrice,
+                  0,
+                  1000000000
+                );
+                const item: PurchaseItem = {
+                  productId:
+                    productIdMap.get(String(it?.productId || '')) ||
+                    sanitizeId(String(it?.productId || 'general')),
+                  sku: clampString(it?.sku, 64),
+                  name: clampString(it?.name, 140) || 'Item',
+                  qty,
+                  costPrice,
+                  lineTotal,
+                };
+                if (it?.purchaseMode === 'wholesale' || it?.purchaseMode === 'retail') {
+                  item.purchaseMode = it.purchaseMode;
+                }
+                if (Number.isFinite(Number(it?.packCount))) {
+                  item.packCount = clampNumber(it.packCount, 0, 1000000);
+                }
+                if (Number.isFinite(Number(it?.unitsPerPack))) {
+                  item.unitsPerPack = clampNumber(it.unitsPerPack, 0, 1000000);
+                }
+                if (Number.isFinite(Number(it?.packCost))) {
+                  item.packCost = clampNumber(it.packCost, 0, 1000000000);
+                }
+                if (Number.isFinite(Number(it?.wholesaleDiscount))) {
+                  item.wholesaleDiscount = clampNumber(it.wholesaleDiscount, 0, 1000000000);
+                }
+                return item;
+              })
+            : [];
+          if (safeItems.length === 0) return null;
+          return {
+            id: allocateId(p?.id, idx, 'pur', usedPurchaseIds),
+            ownerId: uid,
+            refNo: clampString(p?.refNo, 48) || `PO-${idx + 1}`,
+            date: sanitizeDate(String(p?.date || '')),
+            supplierName: clampString(p?.supplierName, 120) || 'Supplier',
+            items: safeItems,
+            totalAmount: clampNumber(p?.totalAmount, 0),
+            paidAmount: clampNumber(p?.paidAmount, 0),
+            status: p?.status === 'credit' ? 'credit' : 'paid',
+            note: clampString(p?.note, 240),
+          } as Purchase;
+        })
+        .filter((p): p is Purchase => p !== null);
+
+      const usedLogIds = new Set<string>();
+      const normalizedLogs: StockLog[] = rawLogs.map((l, idx) => {
+        const logType: StockLog['type'] = ['in', 'out', 'adjust'].includes(String(l?.type))
+          ? (l.type as StockLog['type'])
+          : 'adjust';
+        const mappedProdId =
+          productIdMap.get(String(l?.productId || '')) ||
+          sanitizeId(String(l?.productId || 'general'));
+        return {
+          id: allocateId(l?.id, idx, 'log', usedLogIds),
+          ownerId: uid,
+          productId: mappedProdId,
+          productName: clampString(l?.productName, 140) || 'Product',
+          type: logType,
+          quantity: Number.isFinite(Number(l?.quantity)) ? Number(l.quantity) : 0,
+          previousStock: Number.isFinite(Number(l?.previousStock)) ? Number(l.previousStock) : 0,
+          newStock: Number.isFinite(Number(l?.newStock)) ? Number(l.newStock) : 0,
+          reason: clampString(l?.reason, 200) || 'Restore backup',
+          date: sanitizeDate(String(l?.date || '')),
+        };
+      });
+
+      const usedDebtIds = new Set<string>();
+      const normalizedDebts: Debt[] = rawDebts.map((d, idx) => {
+        const debtStatus: Debt['status'] = ['pending', 'partial', 'settled'].includes(
+          String(d?.status)
+        )
+          ? (d.status as Debt['status'])
+          : 'pending';
+        return {
+          id: allocateId(d?.id, idx, 'debt', usedDebtIds),
+          ownerId: uid,
+          type: d?.type === 'payable' ? 'payable' : 'receivable',
+          partyName: clampString(d?.partyName, 120) || 'Customer',
+          phone: clampString(d?.phone, 40),
+          referenceNo: clampString(d?.referenceNo, 48),
+          totalAmount: clampNumber(d?.totalAmount, 0),
+          paidAmount: clampNumber(d?.paidAmount, 0),
+          remainingAmount: clampNumber(d?.remainingAmount, 0),
+          dueDate: sanitizeDate(String(d?.dueDate || '')),
+          status: debtStatus,
+          note: clampString(d?.note, 240),
+        };
+      });
+
+      const usedExpenseIds = new Set<string>();
+      const normalizedExpenses: Expense[] = rawExpenses.map((e, idx) => ({
+        id: allocateId(e?.id, idx, 'exp', usedExpenseIds),
+        ownerId: uid,
+        date: sanitizeDate(String(e?.date || '')),
+        category: clampString(e?.category, 64) || 'General',
+        title: clampString(e?.title, 140) || 'Expense',
+        amount: clampNumber(e?.amount, 0),
+        note: clampString(e?.note, 240),
+      }));
+
+      const usedDeliveryIds = new Set<string>();
+      const normalizedDeliveries: Delivery[] = rawDeliveries.map((d, idx) => {
+        const delStatus: DeliveryStatus = [
+          'pending',
+          'dispatched',
+          'delivered',
+          'cancelled',
+        ].includes(String(d?.status))
+          ? (d.status as DeliveryStatus)
+          : 'pending';
+        return {
+          id: allocateId(d?.id, idx, 'deliv', usedDeliveryIds),
+          ownerId: uid,
+          voucherNo: clampString(d?.voucherNo, 48) || `DEL-${idx + 1}`,
+          date: sanitizeDate(String(d?.date || '')),
+          customerName: clampString(d?.customerName, 120) || 'Customer',
+          phone: clampString(d?.phone, 40),
+          address: clampString(d?.address, 240) || '-',
+          courierName: clampString(d?.courierName, 80) || 'Courier',
+          deliveryFee: clampNumber(d?.deliveryFee, 0),
+          codAmount: clampNumber(d?.codAmount, 0),
+          status: delStatus,
+          note: clampString(d?.note, 240),
+        };
+      });
+
+      const applyRestoredState = () => {
+        setShop(nextShop);
+        setProducts(normalizedProducts);
+        setSales(normalizedSales);
+        setPurchases(normalizedPurchases);
+        setStockLogs(normalizedLogs);
+        setDebts(normalizedDebts);
+        setExpenses(normalizedExpenses);
+        setDeliveries(normalizedDeliveries);
+        setBranches((prev) =>
+          prev.map((b) =>
+            b.shopId === uid
+              ? {
+                  ...b,
+                  shopName: nextShop.shopName,
+                  shopSubtitle: nextShop.shopSubtitle,
+                  phone: nextShop.phone,
+                  address: nextShop.address,
+                  defaultMarginPercent: nextShop.defaultMarginPercent,
+                }
+              : b
+          )
+        );
+      };
+
       if (!user) {
-        setShop({ ...backup.shop, ownerId: uid, currency: 'MMK' });
-        setProducts(backup.products.map((p) => ({ ...p, ownerId: uid })));
-        setSales((backup.sales || []).map((s) => ({ ...s, ownerId: uid })));
-        setPurchases((backup.purchases || []).map((p) => ({ ...p, ownerId: uid })));
-        setStockLogs((backup.stockLogs || []).map((l) => ({ ...l, ownerId: uid })));
-        setDebts((backup.debts || []).map((d) => ({ ...d, ownerId: uid })));
-        setExpenses((backup.expenses || []).map((e) => ({ ...e, ownerId: uid })));
-        setDeliveries((backup.deliveries || []).map((d) => ({ ...d, ownerId: uid })));
+        try {
+          localStorage.setItem(
+            getLocalStorageKeyForShop(uid),
+            JSON.stringify({
+              shop: nextShop,
+              products: normalizedProducts,
+              sales: normalizedSales,
+              purchases: normalizedPurchases,
+              stockLogs: normalizedLogs,
+              debts: normalizedDebts,
+              expenses: normalizedExpenses,
+              deliveries: normalizedDeliveries,
+            })
+          );
+        } catch {
+          // Ignore storage quota warning while still updating memory state
+        }
+        applyRestoredState();
         showToast(lang === 'my' ? 'Backup မှ ဒေတာများ ပြန်သွင်းပြီးပါပြီ။' : 'Backup restored locally.');
-        return;
+        return true;
       }
+
       if (user.provider === 'supabase') {
-        const nextShop: ShopSettings = { ...backup.shop, ownerId: uid, currency: 'MMK' };
-        const nextProducts = backup.products.map((p) => ({ ...p, ownerId: uid }));
-        const nextSales = (backup.sales || []).map((s) => ({ ...s, ownerId: uid }));
-        const nextPurchases = (backup.purchases || []).map((p) => ({ ...p, ownerId: uid }));
-        const nextLogs = (backup.stockLogs || []).map((l) => ({ ...l, ownerId: uid }));
-        const nextDebts = (backup.debts || []).map((d) => ({ ...d, ownerId: uid }));
-        const nextExpenses = (backup.expenses || []).map((e) => ({ ...e, ownerId: uid }));
-        const nextDeliveries = (backup.deliveries || []).map((d) => ({ ...d, ownerId: uid }));
         const res = await pushPosDataDirectToSupabase({
           ownerId: uid,
           shop: nextShop,
-          products: nextProducts,
-          sales: nextSales,
-          purchases: nextPurchases,
-          stockLogs: nextLogs,
-          debts: nextDebts,
-          expenses: nextExpenses,
-          deliveries: nextDeliveries,
+          products: normalizedProducts,
+          sales: normalizedSales,
+          purchases: normalizedPurchases,
+          stockLogs: normalizedLogs,
+          debts: normalizedDebts,
+          expenses: normalizedExpenses,
+          deliveries: normalizedDeliveries,
         });
         if (!res.ok) {
           showToast(res.error || 'Supabase restore failed', 'error');
-          return;
+          return false;
         }
-        setShop(nextShop);
-        setProducts(nextProducts);
-        setSales(nextSales);
-        setPurchases(nextPurchases);
-        setStockLogs(nextLogs);
-        setDebts(nextDebts);
-        setExpenses(nextExpenses);
-        setDeliveries(nextDeliveries);
+        saveCachedCloudShopData(uid, {
+          shop: nextShop,
+          products: normalizedProducts,
+          sales: normalizedSales,
+          purchases: normalizedPurchases,
+          stockLogs: normalizedLogs,
+          debts: normalizedDebts,
+          expenses: normalizedExpenses,
+          deliveries: normalizedDeliveries,
+        });
+        applyRestoredState();
         showToast(
           lang === 'my'
             ? 'Backup ဖိုင်မှ Supabase Cloud သို့ ပြန်သွင်းပြီးပါပြီ။'
             : 'Backup restored to Supabase Cloud.'
         );
-        return;
+        return true;
       }
 
-      const path = `shops/${uid}`;
       try {
         await ensureShopDoc(uid, user.displayName);
-        await updateDoc(doc(db, 'shops', uid), {
-          shopName: clampString(backup.shop.shopName, 120, 'My Shop') || 'My Shop',
-          shopSubtitle: clampString(backup.shop.shopSubtitle, 160),
-          phone: clampString(backup.shop.phone, 40),
-          address: clampString(backup.shop.address, 240),
-          receiptFooter: clampString(backup.shop.receiptFooter, 240),
-          defaultMarginPercent: clampNumber(backup.shop.defaultMarginPercent, 0, 1000),
-          telegramEnabled: Boolean(backup.shop.telegramEnabled),
-          updatedAt: serverTimestamp(),
-        });
+        await setDoc(
+          doc(db, 'shops', uid),
+          {
+            ownerId: getShopOwnerUid(uid),
+            shopName: nextShop.shopName,
+            shopSubtitle: nextShop.shopSubtitle,
+            phone: nextShop.phone,
+            address: nextShop.address,
+            receiptFooter: nextShop.receiptFooter,
+            currency: 'MMK',
+            defaultMarginPercent: nextShop.defaultMarginPercent,
+            telegramEnabled: nextShop.telegramEnabled,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
 
         type QueuedOp = {
           kind: 'set' | 'update';
           ref: ReturnType<typeof doc>;
           data: Record<string, unknown>;
+          approxBytes: number;
         };
         const ops: QueuedOp[] = [];
-
         const fbOwnerUid = getShopOwnerUid(uid);
+
         const fetchExistingMap = async (colName: string) => {
           const snap = await getDocs(
             query(collection(db, 'shops', uid, colName), where('ownerId', '==', fbOwnerUid))
@@ -4923,25 +5306,26 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const queueRecord = (
           colName: string,
           existingMap: Map<string, Record<string, unknown>>,
-          rawId: string | undefined,
+          docId: string,
           fields: Record<string, unknown>,
           isStockLog = false
         ) => {
-          let docId = sanitizeId(rawId || generateDocId(colName));
           const existing = existingMap.get(docId);
+          const approxBytes = JSON.stringify(fields).length + 256;
 
           if (existing) {
             if (isStockLog && existing.productId !== fields.productId) {
-              docId = sanitizeId(generateDocId(colName));
+              const uniqueDocId = sanitizeId(`${docId}_${ops.length}`);
               ops.push({
                 kind: 'set',
-                ref: doc(db, 'shops', uid, colName, docId),
+                ref: doc(db, 'shops', uid, colName, uniqueDocId),
                 data: {
                   ...fields,
                   ownerId: fbOwnerUid,
                   createdAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
                 },
+                approxBytes,
               });
               return;
             }
@@ -4954,6 +5338,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 ...updatePayload,
                 updatedAt: serverTimestamp(),
               },
+              approxBytes,
             });
           } else {
             ops.push({
@@ -4965,153 +5350,221 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               },
+              approxBytes,
             });
           }
         };
 
-        (backup.products || []).forEach((p, idx) => {
-          queueRecord('products', existingProducts, p.id, {
-            sku: clampString(p.sku, 64) || `SKU-${idx + 1}`,
-            name: clampString(p.name, 140) || `Item ${idx + 1}`,
-            category: clampString(p.category, 64) || 'General',
-            unit: clampString(p.unit, 32) || 'pcs',
-            costPrice: clampNumber(p.costPrice, 0, 1000000000),
-            marginPercent: clampNumber(p.marginPercent, 0, 10000),
-            sellPrice: clampNumber(p.sellPrice, 0, 1000000000),
-            stock: clampNumber(p.stock, -1000000, 100000000),
-            minStock: clampNumber(p.minStock, 0, 10000000),
-            imageUrl: sanitizeProductImageUrl(p.imageUrl),
-          });
+        normalizedProducts.forEach((p) => {
+          const { id, ownerId: _o, ...fields } = p;
+          queueRecord('products', existingProducts, id, fields);
+        });
+        normalizedSales.forEach((s) => {
+          const { id, ownerId: _o, ...fields } = s;
+          queueRecord('sales', existingSales, id, fields);
+        });
+        normalizedPurchases.forEach((p) => {
+          const { id, ownerId: _o, ...fields } = p;
+          queueRecord('purchases', existingPurchases, id, fields);
+        });
+        normalizedLogs.forEach((l) => {
+          const { id, ownerId: _o, ...fields } = l;
+          queueRecord('stockLogs', existingLogs, id, fields, true);
+        });
+        normalizedDebts.forEach((d) => {
+          const { id, ownerId: _o, ...fields } = d;
+          queueRecord('debts', existingDebts, id, fields);
+        });
+        normalizedExpenses.forEach((e) => {
+          const { id, ownerId: _o, ...fields } = e;
+          queueRecord('expenses', existingExpenses, id, fields);
+        });
+        normalizedDeliveries.forEach((d) => {
+          const { id, ownerId: _o, ...fields } = d;
+          queueRecord('deliveries', existingDeliveries, id, fields);
         });
 
-        (backup.sales || []).forEach((s, idx) => {
-          const safeItems = Array.isArray(s.items) && s.items.length > 0 ? s.items.slice(0, 100) : null;
-          if (!safeItems) return;
-          const pm = ['cash', 'kbzpay', 'wavepay', 'credit'].includes(s.paymentMethod)
-            ? s.paymentMethod
-            : 'cash';
-          queueRecord('sales', existingSales, s.id, {
-            voucherNo: clampString(s.voucherNo, 48) || `INV-${idx + 1}`,
-            date: sanitizeDate(String(s.date || '')),
-            customerName: clampString(s.customerName, 120),
-            customerPhone: clampString(s.customerPhone, 40),
-            paymentMethod: pm,
-            items: safeItems,
-            subtotal: clampNumber(s.subtotal, 0),
-            discount: clampNumber(s.discount, 0),
-            total: clampNumber(s.total, 0),
-            totalCost: clampNumber(s.totalCost, 0),
-            profit: Number.isFinite(Number(s.profit)) ? Number(s.profit) : 0,
-            paidAmount: clampNumber(s.paidAmount, 0),
-            note: clampString(s.note, 240),
-          });
-        });
-
-        (backup.purchases || []).forEach((p, idx) => {
-          const safeItems = Array.isArray(p.items) && p.items.length > 0 ? p.items.slice(0, 100) : null;
-          if (!safeItems) return;
-          queueRecord('purchases', existingPurchases, p.id, {
-            refNo: clampString(p.refNo, 48) || `PO-${idx + 1}`,
-            date: sanitizeDate(String(p.date || '')),
-            supplierName: clampString(p.supplierName, 120) || 'Supplier',
-            items: safeItems,
-            totalAmount: clampNumber(p.totalAmount, 0),
-            paidAmount: clampNumber(p.paidAmount, 0),
-            status: p.status === 'credit' ? 'credit' : 'paid',
-            note: clampString(p.note, 240),
-          });
-        });
-
-        (backup.stockLogs || []).forEach((l) => {
-          const logType = ['in', 'out', 'adjust'].includes(l.type) ? l.type : 'adjust';
-          queueRecord(
-            'stockLogs',
-            existingLogs,
-            l.id,
-            {
-              productId: sanitizeId(String(l.productId || 'general')),
-              productName: clampString(l.productName, 140) || 'Product',
-              type: logType,
-              quantity: Number.isFinite(Number(l.quantity)) ? Number(l.quantity) : 0,
-              previousStock: Number.isFinite(Number(l.previousStock)) ? Number(l.previousStock) : 0,
-              newStock: Number.isFinite(Number(l.newStock)) ? Number(l.newStock) : 0,
-              reason: clampString(l.reason, 200) || 'Restore backup',
-              date: sanitizeDate(String(l.date || '')),
-            },
-            true
-          );
-        });
-
-        (backup.debts || []).forEach((d) => {
-          const debtStatus = ['pending', 'partial', 'settled'].includes(d.status)
-            ? d.status
-            : 'pending';
-          queueRecord('debts', existingDebts, d.id, {
-            type: d.type === 'payable' ? 'payable' : 'receivable',
-            partyName: clampString(d.partyName, 120) || 'Customer',
-            phone: clampString(d.phone, 40),
-            referenceNo: clampString(d.referenceNo, 48),
-            totalAmount: clampNumber(d.totalAmount, 0),
-            paidAmount: clampNumber(d.paidAmount, 0),
-            remainingAmount: clampNumber(d.remainingAmount, 0),
-            dueDate: sanitizeDate(String(d.dueDate || '')),
-            status: debtStatus,
-            note: clampString(d.note, 240),
-          });
-        });
-
-        (backup.expenses || []).forEach((e) => {
-          queueRecord('expenses', existingExpenses, e.id, {
-            date: sanitizeDate(String(e.date || '')),
-            category: clampString(e.category, 64) || 'General',
-            title: clampString(e.title, 140) || 'Expense',
-            amount: clampNumber(e.amount, 0),
-            note: clampString(e.note, 240),
-          });
-        });
-
-        (backup.deliveries || []).forEach((d, idx) => {
-          const delStatus = ['pending', 'dispatched', 'delivered', 'cancelled'].includes(d.status)
-            ? d.status
-            : 'pending';
-          queueRecord('deliveries', existingDeliveries, d.id, {
-            voucherNo: clampString(d.voucherNo, 48) || `DEL-${idx + 1}`,
-            date: sanitizeDate(String(d.date || '')),
-            customerName: clampString(d.customerName, 120) || 'Customer',
-            phone: clampString(d.phone, 40),
-            address: clampString(d.address, 240) || '-',
-            courierName: clampString(d.courierName, 80) || 'Courier',
-            deliveryFee: clampNumber(d.deliveryFee, 0),
-            codAmount: clampNumber(d.codAmount, 0),
-            status: delStatus,
-            note: clampString(d.note, 240),
-          });
-        });
-
-        const CHUNK_SIZE = 400;
-        for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
-          const chunk = ops.slice(i, i + CHUNK_SIZE);
+        const MAX_OPS_PER_BATCH = 180;
+        const MAX_BYTES_PER_BATCH = 3_200_000;
+        let idx = 0;
+        while (idx < ops.length) {
           const batch = writeBatch(db);
-          chunk.forEach((op) => {
+          let count = 0;
+          let bytes = 0;
+          while (idx < ops.length && count < MAX_OPS_PER_BATCH) {
+            const op = ops[idx];
+            if (count > 0 && bytes + op.approxBytes > MAX_BYTES_PER_BATCH) break;
             if (op.kind === 'update') {
               batch.update(op.ref, op.data);
             } else {
               batch.set(op.ref, op.data);
             }
-          });
+            bytes += op.approxBytes;
+            count += 1;
+            idx += 1;
+          }
           await batch.commit();
         }
 
+        saveCachedCloudShopData(uid, {
+          shop: nextShop,
+          products: normalizedProducts,
+          sales: normalizedSales,
+          purchases: normalizedPurchases,
+          stockLogs: normalizedLogs,
+          debts: normalizedDebts,
+          expenses: normalizedExpenses,
+          deliveries: normalizedDeliveries,
+        });
+        applyRestoredState();
         showToast(
           lang === 'my'
             ? 'Backup ဖိုင်မှ Firebase Cloud သို့ ပြန်သွင်းပြီးပါပြီ။'
             : 'Backup restored to Firebase Cloud.'
         );
+        return true;
       } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, path);
+        const msg =
+          error instanceof Error
+            ? error.message
+            : lang === 'my'
+            ? 'Firebase Restore မအောင်မြင်ပါ။'
+            : 'Firebase restore failed.';
+        showToast(msg, 'error');
+        return false;
       }
     },
     [user, activeShopId, ensureShopDoc, activeRole, effectivePermissions.viewSettings, denyPermission, lang, showToast]
+  );
+
+  const importProductsBatch = useCallback(
+    async (
+      items: ParsedSheetProductInput[]
+    ): Promise<{ added: number; updated: number }> => {
+      if (!effectivePermissions.manageProducts) {
+        denyPermission();
+        return { added: 0, updated: 0 };
+      }
+      if (!Array.isArray(items) || items.length === 0) {
+        return { added: 0, updated: 0 };
+      }
+
+      const uid = activeShopId;
+      const fbOwnerUid = getShopOwnerUid(uid);
+      const existingBySku = new Map<string, Product>();
+      products.forEach((p) => {
+        if (p.sku.trim()) existingBySku.set(p.sku.trim().toLowerCase(), p);
+      });
+
+      let added = 0;
+      let updated = 0;
+      const upsertedMap = new Map<string, Product>();
+      products.forEach((p) => upsertedMap.set(p.id, p));
+
+      const toPersist: { product: Product; isUpdate: boolean }[] = [];
+
+      items.forEach((item, idx) => {
+        const cleanSku = clampString(item.sku, 64) || `GS-${Date.now().toString().slice(-4)}-${idx + 1}`;
+        const match = existingBySku.get(cleanSku.toLowerCase());
+        const targetId = match ? match.id : sanitizeId(generateDocId('prod'));
+        const nextProduct: Product = {
+          id: targetId,
+          ownerId: uid,
+          sku: cleanSku,
+          name: clampString(item.name, 140, 'Imported Item'),
+          category: clampString(item.category, 64, 'General'),
+          unit: clampString(item.unit, 32, 'pcs'),
+          costPrice: clampNumber(item.costPrice, 0, 1000000000),
+          marginPercent: clampNumber(item.marginPercent, 0, 10000),
+          sellPrice: clampNumber(item.sellPrice, 0, 1000000000),
+          stock: clampNumber(item.stock, -1000000, 100000000),
+          minStock: clampNumber(item.minStock, 0, 10000000),
+          imageUrl: match?.imageUrl || '',
+        };
+        if (match) {
+          updated += 1;
+        } else {
+          added += 1;
+        }
+        existingBySku.set(cleanSku.toLowerCase(), nextProduct);
+        upsertedMap.set(targetId, nextProduct);
+        toPersist.push({ product: nextProduct, isUpdate: Boolean(match) });
+      });
+
+      const nextProductsList = Array.from(upsertedMap.values());
+
+      if (!user) {
+        setProducts(nextProductsList);
+        showToast(
+          lang === 'my'
+            ? `Google Sheets မှ ပစ္စည်း ${added + updated} မျိုး ထည့်သွင်းပြီးပါပြီ။`
+            : `Imported ${added + updated} products from Google Sheets.`
+        );
+        return { added, updated };
+      }
+
+      if (user.provider === 'supabase') {
+        const res = await pushPosDataDirectToSupabase({
+          ownerId: uid,
+          shop,
+          products: toPersist.map((entry) => entry.product),
+          sales: [],
+          purchases: [],
+          stockLogs: [],
+          debts: [],
+          expenses: [],
+          deliveries: [],
+        });
+        if (!res.ok) {
+          showToast(res.error || 'Supabase import failed', 'error');
+          return { added: 0, updated: 0 };
+        }
+        setProducts(nextProductsList);
+        showToast(
+          lang === 'my'
+            ? `Google Sheets မှ ပစ္စည်း ${added + updated} မျိုး Supabase သို့ သိမ်းဆည်းပြီးပါပြီ။`
+            : `Imported ${added + updated} products to Supabase.`
+        );
+        return { added, updated };
+      }
+
+      try {
+        await ensureShopDoc(uid, user.displayName);
+        const CHUNK = 180;
+        for (let i = 0; i < toPersist.length; i += CHUNK) {
+          const batch = writeBatch(db);
+          toPersist.slice(i, i + CHUNK).forEach(({ product, isUpdate }) => {
+            const { id, ownerId: _o, ...fields } = product;
+            const ref = doc(db, 'shops', uid, 'products', sanitizeId(id));
+            if (isUpdate) {
+              batch.update(ref, { ...fields, updatedAt: serverTimestamp() });
+            } else {
+              batch.set(ref, {
+                ownerId: fbOwnerUid,
+                ...fields,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          });
+          await batch.commit();
+        }
+        setProducts(nextProductsList);
+        showToast(
+          lang === 'my'
+            ? `Google Sheets မှ ပစ္စည်း ${added + updated} မျိုး Firebase Cloud သို့ သိမ်းဆည်းပြီးပါပြီ။`
+            : `Imported ${added + updated} products to Firebase Cloud.`
+        );
+        return { added, updated };
+      } catch (error) {
+        showToast(
+          error instanceof Error ? error.message : 'Google Sheets import failed',
+          'error'
+        );
+        return { added: 0, updated: 0 };
+      }
+    },
+    [user, activeShopId, shop, products, ensureShopDoc, effectivePermissions.manageProducts, denyPermission, lang, showToast]
   );
 
   // ---------------------------------------------------------------------------
@@ -5375,6 +5828,9 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLang,
     darkMode,
     toggleDarkMode,
+    fontScale,
+    setFontScale,
+    cycleFontScale,
     integrations,
     cloudHealth,
     refreshCloudHealth,
@@ -5407,6 +5863,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     seedCloudWithSampleData,
     updateShopSettings,
     saveProduct,
+    importProductsBatch,
     deleteProduct,
     createSale,
     updateSale,

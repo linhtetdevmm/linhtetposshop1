@@ -1,23 +1,32 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarClock,
   CheckCircle2,
   Cloud,
   Copy,
   Database,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FileCode2,
+  FileSpreadsheet,
+  FolderOpen,
   KeyRound,
+  LogOut,
+  Plus,
   RefreshCw,
   Save,
+  Search,
   Send,
   ShieldCheck,
   Smartphone,
+  Type,
   Upload,
+  X,
 } from 'lucide-react';
-import type { PosBackupPayload } from '../../types/pos';
+import type { FontScaleLevel, PosBackupPayload } from '../../types/pos';
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
 import { formatMMK, getTodayISO } from '../../lib/format';
@@ -28,7 +37,24 @@ import {
   getRemainingTimeParts,
   getSubscriptionProgressPercent,
 } from '../../lib/accessControl';
-import { firebaseProjectInfo } from '../../lib/firebase';
+import {
+  clearWorkspaceAccessToken,
+  firebaseProjectInfo,
+  getWorkspaceAccessToken,
+  signInWithGoogleWorkspace,
+  subscribeWorkspaceAccessToken,
+} from '../../lib/firebase';
+import {
+  createPosSpreadsheet,
+  getSpreadsheetMetadata,
+  listGoogleSpreadsheets,
+  parseImportedProductsFromSheet,
+  readSheetValues,
+  syncPosDataToSpreadsheet,
+  type DriveSpreadsheetFile,
+  type ParsedSheetProductInput,
+  type SpreadsheetMetadata,
+} from '../../lib/googleWorkspace';
 import SUPABASE_SCHEMA_DOWNLOAD from '../../../supabase_schema.sql?raw';
 
 export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'guide' }> = ({
@@ -37,9 +63,14 @@ export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'gu
   const {
     shop,
     sales,
+    purchases,
     expenses,
+    debts,
+    deliveries,
     products,
     lang,
+    fontScale,
+    setFontScale,
     user,
     isAdmin,
     subscriptionExpiry,
@@ -52,6 +83,7 @@ export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'gu
     isCloudMode,
     integrations,
     updateShopSettings,
+    importProductsBatch,
     loginWithGoogle,
     seedCloudWithSampleData,
     exportBackupJson,
@@ -89,6 +121,38 @@ export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'gu
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Google Sheets & Drive Integration State (Token strictly kept in memory)
+  const [workspaceToken, setWorkspaceToken] = useState<string | null>(() =>
+    getWorkspaceAccessToken()
+  );
+  const [gsSearchQuery, setGsSearchQuery] = useState('');
+  const [gsFiles, setGsFiles] = useState<DriveSpreadsheetFile[]>([]);
+  const [gsLoadingFiles, setGsLoadingFiles] = useState(false);
+  const [gsSelectedMeta, setGsSelectedMeta] = useState<SpreadsheetMetadata | null>(null);
+  const [gsSelectedTab, setGsSelectedTab] = useState('');
+  const [gsPreviewRows, setGsPreviewRows] = useState<string[][]>([]);
+  const [gsLoadingPreview, setGsLoadingPreview] = useState(false);
+  const [gsNewTitle, setGsNewTitle] = useState('');
+  const [gsError, setGsError] = useState<string | null>(null);
+  const [gsConfirmAction, setGsConfirmAction] = useState<
+    | { kind: 'sync' }
+    | { kind: 'create'; title: string }
+    | { kind: 'import'; items: ParsedSheetProductInput[]; updates: number; additions: number }
+    | null
+  >(null);
+
+  useEffect(() => {
+    return subscribeWorkspaceAccessToken((nextToken) => {
+      setWorkspaceToken(nextToken);
+      if (!nextToken) {
+        setGsFiles([]);
+        setGsSelectedMeta(null);
+        setGsSelectedTab('');
+        setGsPreviewRows([]);
+      }
+    });
+  }, []);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
@@ -131,18 +195,209 @@ export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'gu
     if (!file) return;
     setBusyAction('restore');
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as PosBackupPayload;
-      await restoreBackupJson(parsed);
-    } catch {
-      showToast(
-        lang === 'my' ? 'JSON ဖိုင်ဖတ်၍ မရပါ။' : 'Failed to parse backup JSON file.',
-        'error'
-      );
+      const rawText = await file.text();
+      const cleaned = rawText.replace(/^\uFEFF/, '').trim();
+      let parsedRaw: unknown = null;
+      try {
+        parsedRaw = JSON.parse(cleaned);
+      } catch {
+        showToast(
+          lang === 'my'
+            ? 'JSON ဖိုင်ပုံစံ မမှန်ကန်ပါ (ဖတ်၍မရပါ)။'
+            : 'Failed to parse backup JSON file.',
+          'error'
+        );
+        return;
+      }
+
+      const wrapped = parsedRaw as { data?: PosBackupPayload } & PosBackupPayload;
+      const payload: PosBackupPayload =
+        wrapped && wrapped.data && wrapped.data.shop ? wrapped.data : wrapped;
+
+      await restoreBackupJson(payload);
     } finally {
       setBusyAction(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  };
+
+  const handleWorkspaceAuthError = (err: unknown) => {
+    const status = (err as { status?: number } | null)?.status;
+    const msg =
+      err instanceof Error
+        ? err.message
+        : lang === 'my'
+        ? 'Google Sheets ချိတ်ဆက်မှု မအောင်မြင်ပါ။'
+        : 'Google Sheets request failed.';
+    if (status === 401 || /expired|invalid credentials|unauthorized/i.test(msg)) {
+      clearWorkspaceAccessToken();
+    }
+    setGsError(msg);
+    showToast(msg, 'error');
+  };
+
+  const handleLoadSpreadsheets = async (tokenOverride?: string, queryText = gsSearchQuery) => {
+    const token = tokenOverride || workspaceToken;
+    if (!token) return;
+    setGsLoadingFiles(true);
+    setGsError(null);
+    try {
+      const files = await listGoogleSpreadsheets(token, queryText);
+      setGsFiles(files);
+    } catch (err) {
+      handleWorkspaceAuthError(err);
+    } finally {
+      setGsLoadingFiles(false);
+    }
+  };
+
+  const handleConnectGoogleWorkspace = async () => {
+    setBusyAction('gsAuth');
+    setGsError(null);
+    try {
+      const res = await signInWithGoogleWorkspace();
+      if (!res.accessToken) {
+        const msg =
+          lang === 'my'
+            ? 'Google Drive/Sheets ခွင့်ပြုချက် Token မရရှိပါ။ ထပ်မံကြိုးစားပါ။'
+            : 'Google OAuth access token was not returned. Please try again.';
+        setGsError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+      setWorkspaceToken(res.accessToken);
+      showToast(
+        lang === 'my'
+          ? 'Google Sheets နှင့် ချိတ်ဆက်ပြီးပါပြီ။'
+          : 'Connected to Google Sheets & Drive.'
+      );
+      await handleLoadSpreadsheets(res.accessToken, '');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : lang === 'my'
+          ? 'Google Sign-In မအောင်မြင်ပါ။'
+          : 'Google Sign-In failed.';
+      setGsError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSelectSpreadsheet = async (spreadsheetId: string) => {
+    if (!workspaceToken) return;
+    setGsLoadingPreview(true);
+    setGsError(null);
+    try {
+      const meta = await getSpreadsheetMetadata(workspaceToken, spreadsheetId);
+      setGsSelectedMeta(meta);
+      const firstTab = meta.sheets[0]?.title || '';
+      setGsSelectedTab(firstTab);
+      if (firstTab) {
+        const rows = await readSheetValues(workspaceToken, meta.spreadsheetId, firstTab);
+        setGsPreviewRows(rows);
+      } else {
+        setGsPreviewRows([]);
+      }
+    } catch (err) {
+      handleWorkspaceAuthError(err);
+    } finally {
+      setGsLoadingPreview(false);
+    }
+  };
+
+  const handleSwitchSheetTab = async (tabTitle: string) => {
+    if (!workspaceToken || !gsSelectedMeta) return;
+    setGsSelectedTab(tabTitle);
+    setGsLoadingPreview(true);
+    setGsError(null);
+    try {
+      const rows = await readSheetValues(workspaceToken, gsSelectedMeta.spreadsheetId, tabTitle);
+      setGsPreviewRows(rows);
+    } catch (err) {
+      handleWorkspaceAuthError(err);
+    } finally {
+      setGsLoadingPreview(false);
+    }
+  };
+
+  const handleExecuteConfirmedSheetAction = async () => {
+    if (!gsConfirmAction || !workspaceToken) return;
+    const action = gsConfirmAction;
+    setGsConfirmAction(null);
+    setBusyAction('gsWrite');
+    setGsError(null);
+    try {
+      if (action.kind === 'create') {
+        const meta = await createPosSpreadsheet(workspaceToken, action.title);
+        setGsSelectedMeta(meta);
+        const firstTab = meta.sheets[0]?.title || 'Products';
+        setGsSelectedTab(firstTab);
+        setGsNewTitle('');
+        await handleLoadSpreadsheets(workspaceToken, '');
+        const rows = await readSheetValues(workspaceToken, meta.spreadsheetId, firstTab);
+        setGsPreviewRows(rows);
+        showToast(
+          lang === 'my'
+            ? `Spreadsheet အသစ် (${meta.title}) ဖန်တီးပြီးပါပြီ။`
+            : `Created spreadsheet "${meta.title}".`
+        );
+      } else if (action.kind === 'sync' && gsSelectedMeta) {
+        const res = await syncPosDataToSpreadsheet(workspaceToken, gsSelectedMeta.spreadsheetId, {
+          shop,
+          products,
+          sales,
+          purchases,
+          expenses,
+          debts,
+          deliveries,
+        });
+        const meta = await getSpreadsheetMetadata(workspaceToken, gsSelectedMeta.spreadsheetId);
+        setGsSelectedMeta(meta);
+        const targetTab = gsSelectedTab && meta.sheets.some((s) => s.title === gsSelectedTab)
+          ? gsSelectedTab
+          : meta.sheets[0]?.title || 'Products';
+        setGsSelectedTab(targetTab);
+        if (targetTab) {
+          const rows = await readSheetValues(workspaceToken, meta.spreadsheetId, targetTab);
+          setGsPreviewRows(rows);
+        }
+        showToast(
+          lang === 'my'
+            ? `Google Sheets သို့ ဒေတာ ${res.totalRowsWritten} ကြောင်း Sync တင်ပြီးပါပြီ။`
+            : `Synced ${res.totalRowsWritten} rows across ${res.updatedSheets.length} tabs.`
+        );
+      } else if (action.kind === 'import') {
+        await importProductsBatch(action.items);
+      }
+    } catch (err) {
+      handleWorkspaceAuthError(err);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handlePrepareImportProducts = () => {
+    const parsed = parseImportedProductsFromSheet(gsPreviewRows);
+    if (parsed.length === 0) {
+      showToast(
+        lang === 'my'
+          ? 'ရွေးချယ်ထားသော Sheet Tab ထဲတွင် ထည့်သွင်းနိုင်မည့် ပစ္စည်းစာရင်း မတွေ့ပါ။'
+          : 'No valid product rows found in the selected sheet tab.',
+        'error'
+      );
+      return;
+    }
+    const existingSkus = new Set(products.map((p) => p.sku.trim().toLowerCase()).filter(Boolean));
+    let updates = 0;
+    let additions = 0;
+    parsed.forEach((item) => {
+      if (existingSkus.has(item.sku.trim().toLowerCase())) updates += 1;
+      else additions += 1;
+    });
+    setGsConfirmAction({ kind: 'import', items: parsed, updates, additions });
   };
 
   const hasPersonalTelegram = Boolean(tgBotToken.trim() && tgChatId.trim());
@@ -472,6 +727,97 @@ export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'gu
             );
           })()}
 
+          {/* Display Font Size Selector Card (3 Steps: Current, +1, +2) */}
+          <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-6 space-y-4">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-burgundy-50 dark:bg-burgundy-950 border border-burgundy-200/80 dark:border-burgundy-800/70 flex items-center justify-center">
+                <Type className="w-4 h-4 text-burgundy-700 dark:text-burgundy-300" />
+              </div>
+              <div>
+                <h3 className="text-base font-semibold text-titanium-900 dark:text-titanium-50">
+                  {lang === 'my' ? 'စာလုံးအရွယ်အစား (Font Size)' : 'Display Font Size'}
+                </h3>
+                <p className="text-xs text-titanium-500 dark:text-titanium-400">
+                  {lang === 'my'
+                    ? 'App တစ်ခုလုံးရှိ စာလုံးအရွယ်အစားကို မိမိစိတ်ကြိုက် ၃ ဆင့် ရွေးချယ်အသုံးပြုနိုင်ပါသည်။'
+                    : 'Choose one of 3 global font scale sizes across the entire app.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              {(
+                [
+                  {
+                    id: 'normal' as FontScaleLevel,
+                    badge: 'A',
+                    labelMy: 'ပုံမှန် (ယခု)',
+                    labelEn: 'Current (Default)',
+                    sub: '18px',
+                  },
+                  {
+                    id: 'large' as FontScaleLevel,
+                    badge: 'A+',
+                    labelMy: 'နောက်တစ်ဆင့် (+၁)',
+                    labelEn: 'Step +1 (Large)',
+                    sub: '20px',
+                  },
+                  {
+                    id: 'xlarge' as FontScaleLevel,
+                    badge: 'A++',
+                    labelMy: 'အကြီးဆုံး (+၂)',
+                    labelEn: 'Step +2 (Extra Large)',
+                    sub: '22px',
+                  },
+                ]
+              ).map((opt) => {
+                const selected = fontScale === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setFontScale(opt.id)}
+                    className={`p-3 rounded-xl border text-left transition-all ${
+                      selected
+                        ? 'bg-burgundy-50 dark:bg-burgundy-950/70 border-burgundy-600 dark:border-burgundy-500 ring-2 ring-burgundy-500/20'
+                        : 'bg-titanium-50 dark:bg-titanium-950 border-titanium-200 dark:border-titanium-800 hover:border-burgundy-400 dark:hover:border-burgundy-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <span
+                        className={`font-bold font-mono-num ${
+                          opt.id === 'normal'
+                            ? 'text-sm'
+                            : opt.id === 'large'
+                            ? 'text-base'
+                            : 'text-lg'
+                        } ${
+                          selected
+                            ? 'text-burgundy-800 dark:text-burgundy-200'
+                            : 'text-titanium-800 dark:text-titanium-200'
+                        }`}
+                      >
+                        {opt.badge}
+                      </span>
+                      <span className="text-[11px] font-mono-num text-titanium-500 dark:text-titanium-400">
+                        {opt.sub}
+                      </span>
+                    </div>
+                    <div
+                      className={`text-xs font-semibold ${
+                        selected
+                          ? 'text-burgundy-900 dark:text-burgundy-100'
+                          : 'text-titanium-700 dark:text-titanium-300'
+                      }`}
+                    >
+                      {lang === 'my' ? opt.labelMy : opt.labelEn}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <form
             onSubmit={handleSaveShop}
             className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-6 space-y-4"
@@ -779,11 +1125,302 @@ export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'gu
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="application/json,.json"
+                accept=".json,application/json,text/json,text/plain"
                 onChange={handleRestoreFile}
                 className="hidden"
               />
             </div>
+          </div>
+
+          {/* Google Sheets & Google Drive Integration Card */}
+          <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-950 border border-emerald-200/80 dark:border-emerald-800/70 flex items-center justify-center">
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-700 dark:text-emerald-300" />
+                </div>
+                <div>
+                  <h3 className="text-base font-semibold text-titanium-900 dark:text-titanium-50">
+                    {lang === 'my'
+                      ? 'Google Sheets နှင့် Google Drive ချိတ်ဆက်မှု'
+                      : 'Google Sheets & Google Drive Sync'}
+                  </h3>
+                  <p className="text-[11px] text-titanium-500 dark:text-titanium-400">
+                    {lang === 'my'
+                      ? 'POS ဒေတာများကို Google Sheets သို့ တိုက်ရိုက် Sync တင်ခြင်းနှင့် Sheet မှ ပစ္စည်းစာရင်း ပြန်သွင်းခြင်း'
+                      : 'Export live POS snapshots to Google Sheets or import product rows from a spreadsheet.'}
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-md border ${
+                  workspaceToken
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                    : 'bg-titanium-100 dark:bg-titanium-800 text-titanium-600 dark:text-titanium-400 border-titanium-200 dark:border-titanium-700'
+                }`}
+              >
+                {workspaceToken && <CheckCircle2 className="w-3.5 h-3.5" />}
+                {workspaceToken
+                  ? lang === 'my'
+                    ? 'ချိတ်ဆက်ပြီး'
+                    : 'Connected'
+                  : lang === 'my'
+                  ? 'မချိတ်ရသေး'
+                  : 'Not Connected'}
+              </span>
+            </div>
+
+            {gsError && (
+              <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{gsError}</span>
+              </div>
+            )}
+
+            {!workspaceToken ? (
+              <div className="space-y-3">
+                <p className="text-xs text-titanium-600 dark:text-titanium-400 leading-relaxed">
+                  {lang === 'my'
+                    ? 'Google Sheets နှင့် Google Drive ဖိုင်များကို ဖတ်ရှု/ရေးသားရန် အောက်ပါခလုတ်မှတစ်ဆင့် Google ခွင့်ပြုချက် (OAuth) ရယူပါ။'
+                    : 'Authorize Google Drive & Google Sheets access to sync POS tables or import inventory spreadsheets.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={handleConnectGoogleWorkspace}
+                  disabled={busyAction !== null}
+                  className="inline-flex items-center gap-3 h-10 px-4 rounded-md bg-white text-[#1f1f1f] border border-[#747775] hover:bg-[#f8faff] hover:shadow-sm disabled:opacity-50 transition-all text-sm font-medium select-none"
+                >
+                  <svg className="w-[18px] h-[18px] shrink-0" viewBox="0 0 48 48" aria-hidden="true">
+                    <path
+                      fill="#EA4335"
+                      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                    />
+                    <path
+                      fill="#4285F4"
+                      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                    />
+                  </svg>
+                  <span>{busyAction === 'gsAuth' ? '...' : 'Sign in with Google'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {/* Search / Load Drive Spreadsheets + Create New */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search className="w-3.5 h-3.5 text-titanium-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={gsSearchQuery}
+                      onChange={(e) => setGsSearchQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleLoadSpreadsheets(workspaceToken, gsSearchQuery);
+                        }
+                      }}
+                      placeholder={
+                        lang === 'my'
+                          ? 'Google Drive ထဲမှ Sheet အမည်ဖြင့် ရှာရန်...'
+                          : 'Search spreadsheets in Google Drive...'
+                      }
+                      className="w-full pl-8 pr-3 py-2 text-xs bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleLoadSpreadsheets(workspaceToken, gsSearchQuery)}
+                    disabled={gsLoadingFiles || busyAction !== null}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-titanium-700 dark:text-titanium-200 bg-titanium-100 dark:bg-titanium-800 hover:bg-titanium-200 dark:hover:bg-titanium-700 disabled:opacity-50 rounded-lg transition-colors"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    {gsLoadingFiles
+                      ? '...'
+                      : lang === 'my'
+                      ? 'Sheet များ ဖတ်မည်'
+                      : 'List Sheets'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => clearWorkspaceAccessToken()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-titanium-600 dark:text-titanium-300 hover:text-red-600 dark:hover:text-red-400 border border-titanium-200 dark:border-titanium-700 rounded-lg transition-colors"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    {lang === 'my' ? 'ချိတ်ဆက်မှုဖြုတ်' : 'Disconnect'}
+                  </button>
+                </div>
+
+                {/* Create New Spreadsheet Row */}
+                <div className="flex flex-wrap items-center gap-2 p-3 rounded-lg bg-titanium-50 dark:bg-titanium-950 border border-titanium-200/80 dark:border-titanium-800">
+                  <input
+                    type="text"
+                    value={gsNewTitle}
+                    onChange={(e) => setGsNewTitle(e.target.value)}
+                    placeholder={`${shop.shopName || 'Lin Pos System'} - POS Data`}
+                    className="flex-1 min-w-[200px] px-3 py-1.5 text-xs bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                  />
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      setGsConfirmAction({
+                        kind: 'create',
+                        title:
+                          gsNewTitle.trim() || `${shop.shopName || 'Lin Pos System'} - POS Data`,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 disabled:opacity-50 rounded-lg transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {lang === 'my' ? 'POS Sheet အသစ်ဖန်တီးမည်' : 'Create New POS Sheet'}
+                  </button>
+                </div>
+
+                {/* Drive Spreadsheet List */}
+                {gsFiles.length > 0 && (
+                  <div className="max-h-44 overflow-y-auto border border-titanium-200 dark:border-titanium-800 rounded-lg divide-y divide-titanium-100 dark:divide-titanium-800">
+                    {gsFiles.map((file) => {
+                      const isSelected = gsSelectedMeta?.spreadsheetId === file.id;
+                      return (
+                        <button
+                          key={file.id}
+                          type="button"
+                          onClick={() => handleSelectSpreadsheet(file.id)}
+                          className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 text-xs transition-colors ${
+                            isSelected
+                              ? 'bg-burgundy-50 dark:bg-burgundy-950/60 text-burgundy-900 dark:text-burgundy-100 font-semibold'
+                              : 'hover:bg-titanium-50 dark:hover:bg-titanium-800/60 text-titanium-800 dark:text-titanium-200'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 truncate">
+                            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <span className="truncate">{file.name}</span>
+                          </span>
+                          <span className="text-[11px] font-mono-num text-titanium-500 shrink-0">
+                            {file.modifiedTime ? file.modifiedTime.slice(0, 10) : ''}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Selected Spreadsheet Tab Selector + Sync / Import Actions */}
+                {gsSelectedMeta && (
+                  <div className="p-4 rounded-lg bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-800 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-titanium-900 dark:text-titanium-50 truncate">
+                          {gsSelectedMeta.title}
+                        </div>
+                        <div className="text-[11px] text-titanium-500 font-mono-num truncate">
+                          ID: {gsSelectedMeta.spreadsheetId}
+                        </div>
+                      </div>
+                      {gsSelectedMeta.spreadsheetUrl && (
+                        <a
+                          href={gsSelectedMeta.spreadsheetUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          {lang === 'my' ? 'Google Sheets တွင် ဖွင့်ကြည့်ရန်' : 'Open Sheet'}
+                        </a>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={gsSelectedTab}
+                        onChange={(e) => void handleSwitchSheetTab(e.target.value)}
+                        aria-label={lang === 'my' ? 'Sheet Tab ရွေးရန်' : 'Select Sheet Tab'}
+                        className="px-3 py-1.5 text-xs bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                      >
+                        {gsSelectedMeta.sheets.map((tabMeta) => (
+                          <option key={tabMeta.sheetId} value={tabMeta.title}>
+                            {tabMeta.title}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => setGsConfirmAction({ kind: 'sync' })}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 disabled:opacity-50 rounded-lg transition-colors"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'gsWrite' ? 'animate-spin' : ''}`} />
+                        {lang === 'my'
+                          ? 'POS ဒေတာအားလုံး Sheet သို့ Sync တင်မည်'
+                          : 'Sync All POS Data to Sheet'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={busyAction !== null || gsLoadingPreview || gsPreviewRows.length === 0}
+                        onClick={handlePrepareImportProducts}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 disabled:opacity-50 rounded-lg transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        {lang === 'my'
+                          ? 'ဤ Tab မှ ပစ္စည်းစာရင်း Import လုပ်မည်'
+                          : 'Import Products from Tab'}
+                      </button>
+                    </div>
+
+                    {/* Preview Table */}
+                    {gsLoadingPreview ? (
+                      <div className="text-xs text-titanium-500 py-2">
+                        {lang === 'my' ? 'Sheet ဒေတာ ဖတ်နေသည်...' : 'Loading sheet rows...'}
+                      </div>
+                    ) : gsPreviewRows.length > 0 ? (
+                      <div className="overflow-x-auto border border-titanium-200 dark:border-titanium-800 rounded-lg">
+                        <table className="w-full text-[11px] text-left">
+                          <thead className="bg-titanium-100 dark:bg-titanium-800 text-titanium-700 dark:text-titanium-200">
+                            <tr>
+                              {gsPreviewRows[0].slice(0, 8).map((col, idx) => (
+                                <th key={idx} className="px-2.5 py-1.5 font-semibold whitespace-nowrap">
+                                  {col || `Col ${idx + 1}`}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-titanium-100 dark:divide-titanium-800 bg-white dark:bg-titanium-900">
+                            {gsPreviewRows.slice(1, 7).map((row, rIdx) => (
+                              <tr key={rIdx}>
+                                {gsPreviewRows[0].slice(0, 8).map((_, cIdx) => (
+                                  <td
+                                    key={cIdx}
+                                    className="px-2.5 py-1.5 text-titanium-700 dark:text-titanium-300 whitespace-nowrap max-w-[160px] truncate"
+                                  >
+                                    {row[cIdx] ?? ''}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="text-xs text-titanium-500 py-1">
+                        {lang === 'my'
+                          ? 'ဤ Tab ထဲတွင် ဒေတာမရှိသေးပါ။'
+                          : 'This sheet tab is currently empty.'}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -932,7 +1569,7 @@ export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'gu
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="application/json"
+                accept=".json,application/json,text/json,text/plain"
                 onChange={handleRestoreFile}
                 className="hidden"
               />
@@ -1078,6 +1715,92 @@ npm install -D electron electron-builder
 # 3. electron/main.cjs ဖိုင်တွင် dist/index.html ကို BrowserWindow ဖြင့်ဖွင့်ပြီး
 #    Windows (.exe) installer ထုတ်ပါ
 npx electron-builder --win --x64`}</pre>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Confirmation Modal for Google Sheets Mutating Actions */}
+      {gsConfirmAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-xl shadow-2xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-lg bg-burgundy-50 dark:bg-burgundy-950 border border-burgundy-200 dark:border-burgundy-800 flex items-center justify-center">
+                  <FileSpreadsheet className="w-4 h-4 text-burgundy-700 dark:text-burgundy-300" />
+                </div>
+                <h4 className="text-sm font-bold text-titanium-900 dark:text-titanium-50">
+                  {gsConfirmAction.kind === 'create'
+                    ? lang === 'my'
+                      ? 'Google Sheet အသစ်ဖန်တီးရန် အတည်ပြုပါ'
+                      : 'Confirm New Google Spreadsheet'
+                    : gsConfirmAction.kind === 'sync'
+                    ? lang === 'my'
+                      ? 'Google Sheets သို့ Sync တင်ရန် အတည်ပြုပါ'
+                      : 'Confirm Google Sheets Sync'
+                    : lang === 'my'
+                    ? 'ပစ္စည်းစာရင်း Import လုပ်ရန် အတည်ပြုပါ'
+                    : 'Confirm Product Import'}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGsConfirmAction(null)}
+                className="p-1 text-titanium-500 hover:text-titanium-800 dark:hover:text-titanium-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {gsConfirmAction.kind === 'create' && (
+              <p className="text-xs text-titanium-600 dark:text-titanium-300 leading-relaxed">
+                {lang === 'my'
+                  ? `သင်၏ Google Drive ထဲတွင် "${gsConfirmAction.title}" အမည်ဖြင့် Spreadsheet အသစ် (Products, Sales, Purchases, Expenses, Debts, Deliveries Tab များပါဝင်) ဖန်တီးပါမည်။`
+                  : `Create a new Google Spreadsheet named "${gsConfirmAction.title}" in your Google Drive with tabs for Products, Sales, Purchases, Expenses, Debts, and Deliveries?`}
+              </p>
+            )}
+
+            {gsConfirmAction.kind === 'sync' && gsSelectedMeta && (
+              <div className="space-y-2 text-xs text-titanium-600 dark:text-titanium-300 leading-relaxed">
+                <p>
+                  {lang === 'my'
+                    ? `"${gsSelectedMeta.title}" Spreadsheet ထဲရှိ POS Tab များကို လက်ရှိဆိုင်ဒေတာများဖြင့် အစားထိုး Update လုပ်ပါမည်:`
+                    : `This will clear and overwrite the POS tabs in "${gsSelectedMeta.title}" with your current shop records:`}
+                </p>
+                <div className="p-3 rounded-lg bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-800 font-mono-num text-[11px] space-y-1">
+                  <div>Products: {products.length}</div>
+                  <div>Sales: {sales.length}</div>
+                  <div>Purchases: {purchases.length}</div>
+                  <div>Expenses: {expenses.length}</div>
+                  <div>Debts: {debts.length}</div>
+                  <div>Deliveries: {deliveries.length}</div>
+                </div>
+              </div>
+            )}
+
+            {gsConfirmAction.kind === 'import' && (
+              <p className="text-xs text-titanium-600 dark:text-titanium-300 leading-relaxed">
+                {lang === 'my'
+                  ? `Google Sheet Tab ("${gsSelectedTab}") မှ ပစ္စည်းစုစုပေါင်း ${gsConfirmAction.items.length} မျိုး (အသစ် ${gsConfirmAction.additions} မျိုး + SKU တူ Update ${gsConfirmAction.updates} မျိုး) ကို POS Inventory ထဲသို့ ထည့်သွင်းပါမည်။`
+                  : `Import ${gsConfirmAction.items.length} products from "${gsSelectedTab}" (${gsConfirmAction.additions} new items, ${gsConfirmAction.updates} SKU updates) into your POS inventory?`}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setGsConfirmAction(null)}
+                className="px-4 py-2 text-xs font-medium text-titanium-700 dark:text-titanium-200 bg-titanium-100 dark:bg-titanium-800 hover:bg-titanium-200 dark:hover:bg-titanium-700 rounded-lg transition-colors"
+              >
+                {lang === 'my' ? 'မလုပ်တော့ပါ' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExecuteConfirmedSheetAction()}
+                className="px-4 py-2 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-lg transition-colors"
+              >
+                {lang === 'my' ? 'အတည်ပြုသည်' : 'Confirm'}
+              </button>
             </div>
           </div>
         </div>
