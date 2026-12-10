@@ -405,9 +405,21 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
   }, [sales, historySearch, historyDateFilter]);
 
   return (
-    <div className="space-y-4">
-      {/* Sub-navigation Segmented Control + Mobile Catalog/Cart Quick Switch (Sticky below header) */}
-      <div className="sticky top-16 z-20 -mx-1 px-2 py-2 bg-titanium-100/95 dark:bg-titanium-950/95 backdrop-blur-sm border-b border-titanium-200/80 dark:border-titanium-800/80 rounded-xl flex flex-wrap items-center justify-between gap-3">
+    <div
+      className={
+        subTab === 'counter'
+          ? 'space-y-4 lg:space-y-0 lg:flex lg:flex-col lg:gap-4 lg:h-[calc(100dvh-7.25rem)] lg:min-h-[480px] lg:overflow-hidden'
+          : 'space-y-4'
+      }
+    >
+      {/* Sub-navigation Segmented Control + Mobile Catalog/Cart Quick Switch */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-3 ${
+          subTab === 'counter'
+            ? 'sticky top-16 z-20 lg:static lg:z-auto lg:shrink-0 -mx-1 px-2 py-2 bg-titanium-100/95 dark:bg-titanium-950/95 lg:bg-transparent lg:dark:bg-transparent lg:mx-0 lg:px-0 lg:py-0 backdrop-blur-sm lg:backdrop-blur-none border-b border-titanium-200/80 dark:border-titanium-800/80 lg:border-b-0 rounded-xl lg:rounded-none'
+            : 'sticky top-16 z-20 -mx-1 px-2 py-2 bg-titanium-100/95 dark:bg-titanium-950/95 backdrop-blur-sm border-b border-titanium-200/80 dark:border-titanium-800/80 rounded-xl'
+        }`}
+      >
         <div className="inline-flex items-center gap-1 p-1 bg-titanium-200/70 dark:bg-titanium-800 rounded-lg">
           <button
             type="button"
@@ -466,14 +478,14 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
 
       {subTab === 'counter' ? (
         <>
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start lg:items-stretch lg:flex-1 lg:min-h-0">
             {/* Left: Product Catalog Selector */}
             <div
-              className={`lg:col-span-7 space-y-4 ${
-                mobilePane === 'cart' ? 'hidden lg:block' : 'block'
+              className={`lg:col-span-7 flex flex-col gap-4 lg:h-full lg:min-h-0 ${
+                mobilePane === 'cart' ? 'hidden lg:flex' : 'flex'
               } ${cart.length > 0 ? 'pb-24 lg:pb-0' : ''}`}
             >
-            <div className="bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl p-4 space-y-3 shadow-xs">
+            <div className="bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl p-4 space-y-3 shadow-xs shrink-0">
               <div className="flex items-center gap-2">
                 <div className="relative flex-1 min-w-0">
                   <Search className="w-4 h-4 text-titanium-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -497,7 +509,7 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                 </button>
               </div>
 
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-1">
                 {categories.map((cat) => (
                   <button
                     key={cat}
@@ -514,7 +526,8 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pb-1">
               {filteredProducts.map((product) => {
                 const inCartQty =
                   cart.find((i) => i.productId === product.id)?.qty || 0;
@@ -598,12 +611,13 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                   No matching products found.
                 </div>
               )}
+              </div>
             </div>
           </div>
 
-            {/* Right: Live POS Cart & Checkout (Sticky on Desktop with Deep Blue Header & Pinned Footer) */}
+            {/* Right: Live POS Cart & Checkout (Stationary Split Pane on Desktop with Deep Blue Header & Pinned Footer) */}
             <div
-              className={`lg:col-span-5 bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl shadow-sm overflow-hidden flex flex-col lg:sticky lg:top-32 lg:max-h-[calc(100vh-9rem)] ${
+              className={`lg:col-span-5 bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl shadow-sm overflow-hidden flex flex-col lg:h-full lg:min-h-0 ${
                 mobilePane === 'catalog' ? 'hidden lg:flex' : 'flex'
               }`}
             >
@@ -634,7 +648,7 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
               </div>
 
               {/* Scrollable Middle: Cart Items + Customer + Payment + Options */}
-              <div className="lg:flex-1 lg:overflow-y-auto px-5 space-y-4 py-3.5">
+              <div className="lg:flex-1 lg:overflow-y-auto px-5 space-y-3 py-3">
                 {cart.length === 0 ? (
                   <div className="py-10 text-center space-y-3">
                     <p className="text-sm text-titanium-500 dark:text-titanium-400">
@@ -650,7 +664,7 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                     </button>
                   </div>
                 ) : (
-                  <div className="divide-y divide-titanium-100 dark:divide-titanium-800 max-h-56 lg:max-h-60 overflow-y-auto pr-1">
+                  <div className="divide-y divide-titanium-100 dark:divide-titanium-800 max-h-48 lg:max-h-52 overflow-y-auto pr-1">
                     {cart.map((item) => {
                       const thumb = productImageMap.get(item.productId);
                       return (
