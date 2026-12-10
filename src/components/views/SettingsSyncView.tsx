@@ -113,6 +113,12 @@ export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'gu
   const [defaultMarginPercent, setDefaultMarginPercent] = useState(
     String(shop.defaultMarginPercent)
   );
+  const [enableExpiryTracking, setEnableExpiryTracking] = useState<boolean>(
+    shop.enableExpiryTracking !== false
+  );
+  const [expiryAlertDays, setExpiryAlertDays] = useState<string>(
+    String(shop.expiryAlertDays ?? 30)
+  );
   const [tgBotToken, setTgBotToken] = useState(shop.telegramBotToken || '');
   const [tgChatId, setTgChatId] = useState(shop.telegramChatId || '');
   const [tgEnabled, setTgEnabled] = useState(Boolean(shop.telegramEnabled));
@@ -166,6 +172,8 @@ export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'gu
     setAddress(shop.address);
     setReceiptFooter(shop.receiptFooter);
     setDefaultMarginPercent(String(shop.defaultMarginPercent));
+    setEnableExpiryTracking(shop.enableExpiryTracking !== false);
+    setExpiryAlertDays(String(shop.expiryAlertDays ?? 30));
     setTgBotToken(shop.telegramBotToken || '');
     setTgChatId(shop.telegramChatId || '');
     setTgEnabled(Boolean(shop.telegramEnabled));
@@ -176,6 +184,7 @@ export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'gu
     setBusyAction('saveShop');
     try {
       const parsedMargin = Number(defaultMarginPercent);
+      const parsedAlertDays = Number(expiryAlertDays);
       await updateShopSettings({
         shopName,
         shopSubtitle,
@@ -184,6 +193,11 @@ export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'gu
         receiptFooter,
         defaultMarginPercent:
           Number.isFinite(parsedMargin) && parsedMargin >= 0 ? parsedMargin : 20,
+        enableExpiryTracking,
+        expiryAlertDays:
+          Number.isFinite(parsedAlertDays) && parsedAlertDays >= 1
+            ? Math.min(3650, Math.round(parsedAlertDays))
+            : 30,
       });
     } finally {
       setBusyAction(null);
@@ -905,6 +919,65 @@ export const SettingsSyncView: React.FC<{ initialTab?: 'profile' | 'cloud' | 'gu
                   onChange={(e) => setReceiptFooter(e.target.value)}
                   className="w-full px-3.5 py-2 text-sm bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
                 />
+              </div>
+
+              <div className="sm:col-span-2 rounded-xl border border-titanium-200 dark:border-titanium-800 bg-titanium-50/70 dark:bg-titanium-950/60 p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                    <div className="w-8 h-8 rounded-lg bg-burgundy-50 dark:bg-burgundy-950 border border-burgundy-200/80 dark:border-burgundy-800/70 flex items-center justify-center shrink-0 mt-0.5">
+                      <CalendarClock className="w-4 h-4 text-burgundy-700 dark:text-burgundy-300" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-titanium-900 dark:text-titanium-50">
+                        {t('expirySettingsTitle')}
+                      </div>
+                      <p className="text-[11px] text-titanium-500 dark:text-titanium-400 mt-0.5">
+                        {t('expirySettingsDesc')}
+                      </p>
+                    </div>
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-titanium-800 dark:text-titanium-200 cursor-pointer shrink-0 select-none pt-1">
+                    <input
+                      type="checkbox"
+                      checked={enableExpiryTracking}
+                      onChange={(e) => setEnableExpiryTracking(e.target.checked)}
+                      className="rounded border-titanium-300 dark:border-titanium-700 accent-burgundy-700 w-4 h-4"
+                    />
+                    <span>{t('enableExpiryTrackingLabel')}</span>
+                  </label>
+                </div>
+
+                {enableExpiryTracking && (
+                  <div className="pt-2 border-t border-titanium-200/80 dark:border-titanium-800 flex flex-wrap items-center justify-between gap-3">
+                    <label className="text-xs font-medium text-titanium-700 dark:text-titanium-300">
+                      {t('expiryAlertDaysLabel')}
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[15, 30, 60, 90].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setExpiryAlertDays(String(preset))}
+                          className={`px-2.5 py-1 text-xs font-mono-num font-semibold rounded-md border transition-colors ${
+                            Number(expiryAlertDays) === preset
+                              ? 'bg-burgundy-700 text-white border-burgundy-700 dark:bg-burgundy-600 dark:border-burgundy-600'
+                              : 'bg-white dark:bg-titanium-900 text-titanium-700 dark:text-titanium-300 border-titanium-200 dark:border-titanium-700 hover:bg-titanium-100 dark:hover:bg-titanium-800'
+                          }`}
+                        >
+                          {preset}d
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        min={1}
+                        max={3650}
+                        value={expiryAlertDays}
+                        onChange={(e) => setExpiryAlertDays(e.target.value)}
+                        className="w-20 px-2.5 py-1 text-xs font-mono-num text-right bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-md focus:outline-none focus:border-burgundy-600"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

@@ -542,6 +542,8 @@ export async function fetchSupabaseAdminData(): Promise<{
       telegramBotToken: typeof r.telegram_bot_token === 'string' ? r.telegram_bot_token : '',
       telegramChatId: typeof r.telegram_chat_id === 'string' ? r.telegram_chat_id : '',
       adminPinHash: typeof r.admin_pin_hash === 'string' ? r.admin_pin_hash : '',
+      enableExpiryTracking: r.enable_expiry_tracking !== false,
+      expiryAlertDays: Number(r.expiry_alert_days ?? 30) || 30,
     })),
   };
 }
@@ -864,22 +866,25 @@ export async function upsertSupabaseShop(
     telegram_enabled: Boolean(shop.telegramEnabled),
     updated_at: new Date().toISOString(),
   };
-  const withExtras = {
+  const withTgAndExpiry = {
     ...baseRow,
     telegram_bot_token: (shop.telegramBotToken || '').trim(),
     telegram_chat_id: (shop.telegramChatId || '').trim(),
     admin_pin_hash: (shop.adminPinHash || '').trim(),
+    enable_expiry_tracking: shop.enableExpiryTracking !== false,
+    expiry_alert_days: Math.min(3650, Math.max(1, Math.round(Number(shop.expiryAlertDays ?? 30) || 30))),
   };
-  let { error } = await supabase.from('pos_shops').upsert(withExtras);
-  if (error && /admin_pin_hash|telegram_(bot_token|chat_id)|PGRST204/i.test(error.message)) {
+  let { error } = await supabase.from('pos_shops').upsert(withTgAndExpiry);
+  if (error && /enable_expiry_tracking|expiry_alert_days|admin_pin_hash|telegram_(bot_token|chat_id)|PGRST204/i.test(error.message)) {
     const withTgOnly = {
       ...baseRow,
       telegram_bot_token: (shop.telegramBotToken || '').trim(),
       telegram_chat_id: (shop.telegramChatId || '').trim(),
+      admin_pin_hash: (shop.adminPinHash || '').trim(),
     };
-    const retryTg = await supabase.from('pos_shops').upsert(withTgOnly);
-    error = retryTg.error;
-    if (error && /telegram_(bot_token|chat_id)|PGRST204/i.test(error.message)) {
+    const retryTgPin = await supabase.from('pos_shops').upsert(withTgOnly);
+    error = retryTgPin.error;
+    if (error && /admin_pin_hash|telegram_(bot_token|chat_id)|PGRST204/i.test(error.message)) {
       const retryBase = await supabase.from('pos_shops').upsert(baseRow);
       error = retryBase.error;
     }
@@ -907,13 +912,23 @@ export async function upsertSupabaseProduct(
     min_stock: Number(p.minStock || 5),
     updated_at: new Date().toISOString(),
   };
-  let { error } = await supabase.from('pos_products').upsert({
+  const withImgOnly = {
     ...baseRow,
     image_url: typeof p.imageUrl === 'string' ? p.imageUrl : '',
-  });
-  if (error && /image_url|PGRST204/i.test(error.message)) {
-    const retry = await supabase.from('pos_products').upsert(baseRow);
-    error = retry.error;
+  };
+  const withAll = {
+    ...withImgOnly,
+    purchase_date: typeof p.purchaseDate === 'string' ? p.purchaseDate : '',
+    expiry_date: typeof p.expiryDate === 'string' ? p.expiryDate : '',
+  };
+  let { error } = await supabase.from('pos_products').upsert(withAll);
+  if (error && /purchase_date|expiry_date|image_url|PGRST204/i.test(error.message)) {
+    const retryImg = await supabase.from('pos_products').upsert(withImgOnly);
+    error = retryImg.error;
+    if (error && /image_url|PGRST204/i.test(error.message)) {
+      const retryBase = await supabase.from('pos_products').upsert(baseRow);
+      error = retryBase.error;
+    }
   }
   return error ? { ok: false, error: error.message } : { ok: true };
 }
@@ -1213,7 +1228,7 @@ async function upsertInChunks(
   for (let i = 0; i < rows.length; i += chunkSize) {
     const chunk = rows.slice(i, i + chunkSize);
     let { error } = await supabase.from(table).upsert(chunk as never[]);
-    if (error && fallbackRows && /image_url|PGRST204/i.test(error.message)) {
+    if (error && fallbackRows && /purchase_date|expiry_date|image_url|PGRST204/i.test(error.message)) {
       const fbChunk = fallbackRows.slice(i, i + chunkSize);
       const retry = await supabase.from(table).upsert(fbChunk as never[]);
       error = retry.error;
@@ -1272,11 +1287,13 @@ export async function pushPosDataDirectToSupabase(
           updated_at: new Date().toISOString(),
         };
       });
-      const rowsWithImg = baseRows.map((row, idx) => ({
+      const rowsWithExtras = baseRows.map((row, idx) => ({
         ...row,
         image_url: typeof products[idx]?.imageUrl === 'string' ? products[idx].imageUrl : '',
+        purchase_date: typeof products[idx]?.purchaseDate === 'string' ? products[idx].purchaseDate : '',
+        expiry_date: typeof products[idx]?.expiryDate === 'string' ? products[idx].expiryDate : '',
       }));
-      const { error } = await upsertInChunks(supabase, 'pos_products', rowsWithImg, 20, baseRows);
+      const { error } = await upsertInChunks(supabase, 'pos_products', rowsWithExtras, 20, baseRows);
       if (error) throw new Error(`pos_products: ${error.message}`);
     }
 
@@ -1495,6 +1512,8 @@ export async function pullPosDataDirectFromSupabase(
               typeof shopRes.data.admin_pin_hash === 'string'
                 ? shopRes.data.admin_pin_hash
                 : '',
+            enableExpiryTracking: shopRes.data.enable_expiry_tracking !== false,
+            expiryAlertDays: Number(shopRes.data.expiry_alert_days ?? 30) || 30,
           }
         : (null as unknown as PosBackupPayload['shop']),
       products: (prodRes.data || []).map((r) => ({
@@ -1510,6 +1529,8 @@ export async function pullPosDataDirectFromSupabase(
         stock: Number(r.stock),
         minStock: Number(r.min_stock),
         imageUrl: typeof r.image_url === 'string' ? r.image_url : '',
+        purchaseDate: typeof r.purchase_date === 'string' ? r.purchase_date : '',
+        expiryDate: typeof r.expiry_date === 'string' ? r.expiry_date : '',
       })),
       sales: (salesRes.data || [])
         .map((r) => ({

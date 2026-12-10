@@ -57,7 +57,7 @@ import { StockView } from './components/views/StockView';
 import { DebtsView } from './components/views/DebtsView';
 import { ExpensesView } from './components/views/ExpensesView';
 import { DeliveryView } from './components/views/DeliveryView';
-import { ReportsView } from './components/views/ReportsView';
+import { ReportsView, type ReportMode } from './components/views/ReportsView';
 import { BranchesView } from './components/views/BranchesView';
 import { StaffPermissionsView } from './components/views/StaffPermissionsView';
 import { SettingsSyncView } from './components/views/SettingsSyncView';
@@ -110,6 +110,9 @@ function PosShell() {
     loadStockThreshold(activeShopId)
   );
   const [stockLowOnlyKey, setStockLowOnlyKey] = useState(0);
+  const [reportsInitialMode, setReportsInitialMode] = useState<ReportMode | undefined>(undefined);
+  const [reportsInitialMonth, setReportsInitialMonth] = useState<string | undefined>(undefined);
+  const [reportsTriggerKey, setReportsTriggerKey] = useState(0);
 
   useEffect(() => {
     setCustomStockThreshold(loadStockThreshold(activeShopId));
@@ -134,6 +137,15 @@ function PosShell() {
     if (!effectivePermissions.viewStock) return;
     setStockLowOnlyKey((k) => k + 1);
     setActiveTab('stock');
+    setMobileMenuOpen(false);
+  };
+
+  const handleOpenBestSellers = (month: string) => {
+    if (!effectivePermissions.viewReports) return;
+    setReportsInitialMode('bestsellers');
+    setReportsInitialMonth(month);
+    setReportsTriggerKey((k) => k + 1);
+    setActiveTab('reports');
     setMobileMenuOpen(false);
   };
 
@@ -707,6 +719,7 @@ function PosShell() {
                 <DashboardView
                   onNavigate={setActiveTab}
                   onOpenVoucher={(sale) => setVoucherSale(sale)}
+                  onOpenBestSellers={handleOpenBestSellers}
                 />
               )}
               {activeTab === 'pos' && effectivePermissions.usePos && (
@@ -725,7 +738,13 @@ function PosShell() {
               {activeTab === 'debts' && effectivePermissions.viewDebts && <DebtsView />}
               {activeTab === 'expenses' && effectivePermissions.viewExpenses && <ExpensesView />}
               {activeTab === 'delivery' && effectivePermissions.viewDelivery && <DeliveryView />}
-              {activeTab === 'reports' && effectivePermissions.viewReports && <ReportsView />}
+              {activeTab === 'reports' && effectivePermissions.viewReports && (
+                <ReportsView
+                  initialMode={reportsInitialMode}
+                  initialMonth={reportsInitialMonth}
+                  initialTriggerKey={reportsTriggerKey}
+                />
+              )}
               {activeTab === 'branches' && effectivePermissions.switchBranches && (
                 <BranchesView onNavigate={setActiveTab} />
               )}

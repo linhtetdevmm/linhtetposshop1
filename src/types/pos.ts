@@ -268,6 +268,8 @@ export interface ShopSettings {
   telegramBotToken?: string;
   telegramChatId?: string;
   adminPinHash?: string;
+  enableExpiryTracking?: boolean;
+  expiryAlertDays?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -285,6 +287,8 @@ export interface Product {
   stock: number;
   minStock: number;
   imageUrl?: string;
+  purchaseDate?: string; // YYYY-MM-DD
+  expiryDate?: string;   // YYYY-MM-DD
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -332,6 +336,7 @@ export interface PurchaseItem {
   unitsPerPack?: number;
   packCost?: number;
   wholesaleDiscount?: number;
+  expiryDate?: string; // YYYY-MM-DD
 }
 
 export interface Purchase {
@@ -445,6 +450,12 @@ export function sanitizeId(val: string): string {
 export function sanitizeDate(val: string): string {
   if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(val)) return val;
   return new Date().toISOString().slice(0, 10);
+}
+
+export function sanitizeOptionalDate(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  return /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(trimmed) ? trimmed : '';
 }
 
 export function getShopOwnerUid(shopId: string): string {

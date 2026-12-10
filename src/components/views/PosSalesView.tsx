@@ -18,6 +18,14 @@ import type { PaymentMethod, Product, Sale, SaleItem } from '../../types/pos';
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
 import { formatMMK } from '../../lib/format';
+import {
+  formatExpiryCountdown,
+  getDaysUntilExpiry,
+  getExpiryBadgeClasses,
+  getExpiryStatus,
+  getShopExpiryAlertDays,
+  isExpiryTrackingEnabled,
+} from '../../lib/expiryAlerts';
 import { sanitizeProductImageUrl } from '../../lib/imageUtils';
 import { BarcodeScannerModal } from '../BarcodeScannerModal';
 import {
@@ -33,6 +41,7 @@ interface PosSalesViewProps {
 
 export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => {
   const {
+    shop,
     products,
     sales,
     lang,
@@ -43,6 +52,9 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
     effectivePermissions,
   } = usePos();
   const t = useT(lang);
+
+  const trackingEnabled = isExpiryTrackingEnabled(shop);
+  const alertDays = getShopExpiryAlertDays(shop);
 
   const canGiveDiscounts = effectivePermissions.giveDiscounts;
   const canViewCostProfit = effectivePermissions.viewCostAndProfit;
@@ -208,6 +220,14 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
   }, [products, search, selectedCategory]);
 
   const addToCart = (product: Product) => {
+    if (trackingEnabled && getExpiryStatus(product.expiryDate, alertDays) === 'expired') {
+      showToast(
+        lang === 'my'
+          ? `သတိ: ${product.name} သည် သက်တမ်းကုန်နေပါသည် (${product.expiryDate})`
+          : `Warning: ${product.name} is expired (${product.expiryDate})`,
+        'error'
+      );
+    }
     setCart((prev) => {
       const existing = prev.find((i) => i.productId === product.id);
       if (existing) {
@@ -524,6 +544,21 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                         <div className="mt-1 text-sm font-semibold text-titanium-900 dark:text-titanium-50 line-clamp-2 min-h-[2.4rem]">
                           {product.name}
                         </div>
+                        {trackingEnabled && product.expiryDate && (() => {
+                          const expStatus = getExpiryStatus(product.expiryDate, alertDays);
+                          const daysLeft = getDaysUntilExpiry(product.expiryDate);
+                          return (
+                            <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`px-1.5 py-0.5 text-[10px] font-mono-num font-semibold rounded border ${getExpiryBadgeClasses(
+                                  expStatus
+                                )}`}
+                              >
+                                EXP {product.expiryDate} · {formatExpiryCountdown(daysLeft, lang)}
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
                     <div className="mt-3 pt-2.5 border-t border-titanium-100 dark:border-titanium-800 flex items-baseline justify-between">

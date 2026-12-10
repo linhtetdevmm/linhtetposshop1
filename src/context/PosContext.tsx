@@ -43,6 +43,7 @@ import {
   isOwnedShopId,
   sanitizeDate,
   sanitizeId,
+  sanitizeOptionalDate,
   type AccessGateStatus,
   type AccessPass,
   type AuthUser,
@@ -586,6 +587,8 @@ function createEmptyLocalDataset(shopId: string, shopName = 'Lin Pos Branch'): R
       currency: 'MMK',
       defaultMarginPercent: 25,
       telegramEnabled: false,
+      enableExpiryTracking: true,
+      expiryAlertDays: 30,
     },
     products: [],
     sales: [],
@@ -1148,6 +1151,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           currency: 'MMK',
           defaultMarginPercent: 25,
           telegramEnabled: false,
+          enableExpiryTracking: true,
+          expiryAlertDays: 30,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -2734,6 +2739,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           1000
         ),
         telegramEnabled: Boolean(updates.telegramEnabled ?? shop.telegramEnabled),
+        enableExpiryTracking:
+          typeof updates.enableExpiryTracking === 'boolean'
+            ? updates.enableExpiryTracking
+            : shop.enableExpiryTracking !== false,
+        expiryAlertDays: Math.round(
+          clampNumber(updates.expiryAlertDays ?? shop.expiryAlertDays ?? 30, 1, 3650)
+        ),
       };
       const telegramBotToken = clampString(
         updates.telegramBotToken ?? shop.telegramBotToken ?? '',
@@ -2860,6 +2872,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         currency: 'MMK',
         defaultMarginPercent: safeMargin,
         telegramEnabled: false,
+        enableExpiryTracking: shop.enableExpiryTracking !== false,
+        expiryAlertDays: Math.round(clampNumber(shop.expiryAlertDays ?? 30, 1, 3650)),
       };
 
       if (!user) {
@@ -2916,6 +2930,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           currency: 'MMK',
           defaultMarginPercent: safeMargin,
           telegramEnabled: false,
+          enableExpiryTracking: branchShopSettings.enableExpiryTracking,
+          expiryAlertDays: branchShopSettings.expiryAlertDays,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -3173,6 +3189,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         stock: clampNumber(input.stock, -1000000, 100000000),
         minStock: clampNumber(input.minStock, 0, 10000000),
         imageUrl: sanitizeProductImageUrl(input.imageUrl),
+        purchaseDate: sanitizeOptionalDate(input.purchaseDate),
+        expiryDate: sanitizeOptionalDate(input.expiryDate),
       };
 
       if (!user) {
@@ -3782,6 +3800,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ) {
           clean.wholesaleDiscount = clampNumber(it.wholesaleDiscount, 0, 1000000000);
         }
+        const cleanExp = sanitizeOptionalDate(it.expiryDate);
+        if (cleanExp) {
+          clean.expiryDate = cleanExp;
+        }
         return clean;
       });
       const isWholesale =
@@ -3810,12 +3832,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!user || user.provider === 'supabase') {
         const updatedProds: Product[] = [];
         const newLogs: StockLog[] = [];
-        const qtyByProd = new Map<string, { qty: number; lastCost: number }>();
+        const qtyByProd = new Map<string, { qty: number; lastCost: number; expiryDate: string }>();
         boundedItems.forEach((it) => {
           const cur = qtyByProd.get(it.productId);
           qtyByProd.set(it.productId, {
             qty: (cur?.qty || 0) + it.qty,
             lastCost: it.costPrice,
+            expiryDate: sanitizeOptionalDate(it.expiryDate) || cur?.expiryDate || '',
           });
         });
         products.forEach((prod) => {
@@ -3824,7 +3847,14 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const nextStock = prod.stock + matched.qty;
           const nextCost = matched.lastCost;
           const nextSell = Math.round(nextCost * (1 + prod.marginPercent / 100));
-          updatedProds.push({ ...prod, stock: nextStock, costPrice: nextCost, sellPrice: nextSell });
+          updatedProds.push({
+            ...prod,
+            stock: nextStock,
+            costPrice: nextCost,
+            sellPrice: nextSell,
+            purchaseDate: date,
+            expiryDate: matched.expiryDate || sanitizeOptionalDate(prod.expiryDate),
+          });
           newLogs.push({
             id: sanitizeId(generateDocId('log')),
             ownerId: uid,
@@ -3902,10 +3932,13 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const nextStock = existingProd.stock + item.qty;
             const nextCost = clampNumber(item.costPrice, 0, 1000000000);
             const nextSell = Math.round(nextCost * (1 + existingProd.marginPercent / 100));
+            const nextExp = sanitizeOptionalDate(item.expiryDate);
             batch.update(doc(db, 'shops', uid, 'products', sanitizeId(existingProd.id)), {
               stock: nextStock,
               costPrice: nextCost,
               sellPrice: nextSell,
+              purchaseDate: date,
+              ...(nextExp ? { expiryDate: nextExp } : {}),
               updatedAt: serverTimestamp(),
             });
             const logId = sanitizeId(generateDocId('log'));
@@ -4003,6 +4036,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           it.wholesaleDiscount > 0
         ) {
           clean.wholesaleDiscount = clampNumber(it.wholesaleDiscount, 0, 1000000000);
+        }
+        const cleanExp = sanitizeOptionalDate(it.expiryDate);
+        if (cleanExp) {
+          clean.expiryDate = cleanExp;
         }
         return clean;
       });
@@ -4934,6 +4971,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         telegramEnabled: Boolean(backup.shop.telegramEnabled),
         telegramBotToken: clampString(backup.shop.telegramBotToken, 200),
         telegramChatId: clampString(backup.shop.telegramChatId, 100),
+        enableExpiryTracking: backup.shop.enableExpiryTracking !== false,
+        expiryAlertDays: Math.round(clampNumber(backup.shop.expiryAlertDays ?? 30, 1, 3650)),
       };
 
       if (nextShop.telegramBotToken || nextShop.telegramChatId) {
@@ -4963,6 +5002,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           stock: clampNumber(p?.stock, -1000000, 100000000),
           minStock: clampNumber(p?.minStock, 0, 10000000),
           imageUrl: sanitizeProductImageUrl(p?.imageUrl),
+          purchaseDate: sanitizeOptionalDate(p?.purchaseDate),
+          expiryDate: sanitizeOptionalDate(p?.expiryDate),
         };
       });
 
@@ -5063,6 +5104,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 }
                 if (Number.isFinite(Number(it?.wholesaleDiscount))) {
                   item.wholesaleDiscount = clampNumber(it.wholesaleDiscount, 0, 1000000000);
+                }
+                const cleanExp = sanitizeOptionalDate(it?.expiryDate);
+                if (cleanExp) {
+                  item.expiryDate = cleanExp;
                 }
                 return item;
               })
@@ -5262,6 +5307,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             currency: 'MMK',
             defaultMarginPercent: nextShop.defaultMarginPercent,
             telegramEnabled: nextShop.telegramEnabled,
+            enableExpiryTracking: nextShop.enableExpiryTracking !== false,
+            expiryAlertDays: nextShop.expiryAlertDays ?? 30,
             updatedAt: serverTimestamp(),
           },
           { merge: true }
@@ -5480,6 +5527,8 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           stock: clampNumber(item.stock, -1000000, 100000000),
           minStock: clampNumber(item.minStock, 0, 10000000),
           imageUrl: match?.imageUrl || '',
+          purchaseDate: match?.purchaseDate || '',
+          expiryDate: match?.expiryDate || '',
         };
         if (match) {
           updated += 1;

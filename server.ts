@@ -814,7 +814,7 @@ async function startServer() {
       }
 
       if (shop) {
-        const { error } = await supabase.from('pos_shops').upsert({
+        const baseShopRow = {
           owner_id: ownerId,
           shop_name: shop.shopName,
           shop_subtitle: shop.shopSubtitle || '',
@@ -825,7 +825,16 @@ async function startServer() {
           default_margin_percent: Number(shop.defaultMarginPercent || 20),
           telegram_enabled: Boolean(shop.telegramEnabled),
           updated_at: new Date().toISOString(),
+        };
+        let { error } = await supabase.from('pos_shops').upsert({
+          ...baseShopRow,
+          enable_expiry_tracking: shop.enableExpiryTracking !== false,
+          expiry_alert_days: Math.min(3650, Math.max(1, Math.round(Number(shop.expiryAlertDays ?? 30) || 30))),
         });
+        if (error && /enable_expiry_tracking|expiry_alert_days|PGRST204/i.test(error.message)) {
+          const retry = await supabase.from('pos_shops').upsert(baseShopRow);
+          error = retry.error;
+        }
         if (error) throw new Error(`pos_shops: ${error.message}`);
       }
 
@@ -838,7 +847,7 @@ async function startServer() {
         for (let i = 0; i < rows.length; i += chunkSize) {
           const chunk = rows.slice(i, i + chunkSize);
           let { error } = await supabase.from(table).upsert(chunk);
-          if (error && fallbackRows && /image_url|PGRST204/i.test(error.message)) {
+          if (error && fallbackRows && /purchase_date|expiry_date|image_url|PGRST204/i.test(error.message)) {
             const retry = await supabase.from(table).upsert(fallbackRows.slice(i, i + chunkSize));
             error = retry.error;
           }
@@ -861,12 +870,16 @@ async function startServer() {
           min_stock: Number(p.minStock || 5),
           updated_at: new Date().toISOString(),
         }));
-        const rowsWithImg = baseRows.map((row, idx) => ({
+        const rowsWithExtras = baseRows.map((row, idx) => ({
           ...row,
           image_url:
             typeof products[idx]?.imageUrl === 'string' ? String(products[idx].imageUrl) : '',
+          purchase_date:
+            typeof products[idx]?.purchaseDate === 'string' ? String(products[idx].purchaseDate) : '',
+          expiry_date:
+            typeof products[idx]?.expiryDate === 'string' ? String(products[idx].expiryDate) : '',
         }));
-        await upsertChunks('pos_products', rowsWithImg, 25, baseRows);
+        await upsertChunks('pos_products', rowsWithExtras, 25, baseRows);
       }
 
       if (Array.isArray(sales) && sales.length > 0) {
@@ -1084,6 +1097,8 @@ async function startServer() {
                 currency: 'MMK',
                 defaultMarginPercent: Number(shopRes.data.default_margin_percent || 20),
                 telegramEnabled: Boolean(shopRes.data.telegram_enabled),
+                enableExpiryTracking: shopRes.data.enable_expiry_tracking !== false,
+                expiryAlertDays: Number(shopRes.data.expiry_alert_days ?? 30) || 30,
               }
             : null,
           products: (prodRes.data || []).map((r) => ({
@@ -1099,6 +1114,8 @@ async function startServer() {
             stock: Number(r.stock),
             minStock: Number(r.min_stock),
             imageUrl: typeof r.image_url === 'string' ? r.image_url : '',
+            purchaseDate: typeof r.purchase_date === 'string' ? r.purchase_date : '',
+            expiryDate: typeof r.expiry_date === 'string' ? r.expiry_date : '',
           })),
           sales: (salesRes.data || []).map((r) => ({
             id: r.id,

@@ -1,5 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { Package, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Calendar,
+  Package,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { Product } from '../../types/pos';
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
@@ -7,7 +17,20 @@ import {
   calculateMarginPercent,
   calculateSellPrice,
   formatMMK,
+  getTodayISO,
 } from '../../lib/format';
+import {
+  addMonthsISO,
+  filterAndSortProductsByDates,
+  formatExpiryCountdown,
+  getDaysUntilExpiry,
+  getExpiryBadgeClasses,
+  getExpiryStatus,
+  getShopExpiryAlertDays,
+  isExpiryTrackingEnabled,
+  type ExpiryFilterOption,
+  type ProductDateSortOption,
+} from '../../lib/expiryAlerts';
 import { sanitizeProductImageUrl } from '../../lib/imageUtils';
 import { ProductImagePicker } from '../ProductImagePicker';
 
@@ -20,7 +43,15 @@ export const ProductsView: React.FC = () => {
   const canDeleteProducts = effectivePermissions.deleteProducts;
   const showActionsCol = canManageProducts || canDeleteProducts;
 
+  const trackingEnabled = isExpiryTrackingEnabled(shop);
+  const alertDays = getShopExpiryAlertDays(shop);
+
   const [search, setSearch] = useState('');
+  const [expiryFilter, setExpiryFilter] = useState<ExpiryFilterOption>('all');
+  const [expiryBefore, setExpiryBefore] = useState('');
+  const [expiryMonth, setExpiryMonth] = useState('');
+  const [purchaseDateFilter, setPurchaseDateFilter] = useState('');
+  const [dateSort, setDateSort] = useState<ProductDateSortOption>('default');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
 
@@ -35,6 +66,8 @@ export const ProductsView: React.FC = () => {
   const [sellPrice, setSellPrice] = useState<string>('0');
   const [stock, setStock] = useState<string>('10');
   const [minStock, setMinStock] = useState<string>('5');
+  const [purchaseDate, setPurchaseDate] = useState<string>('');
+  const [expiryDate, setExpiryDate] = useState<string>('');
   const [imageUrl, setImageUrl] = useState<string>('');
   const [previewProd, setPreviewProd] = useState<Product | null>(null);
 
@@ -50,6 +83,8 @@ export const ProductsView: React.FC = () => {
     setSellPrice(canViewCostProfit ? String(calculateSellPrice(10000, defMargin)) : '0');
     setStock('10');
     setMinStock('5');
+    setPurchaseDate(trackingEnabled ? getTodayISO() : '');
+    setExpiryDate('');
     setImageUrl('');
     setModalOpen(true);
   };
@@ -65,6 +100,8 @@ export const ProductsView: React.FC = () => {
     setSellPrice(String(p.sellPrice));
     setStock(String(p.stock));
     setMinStock(String(p.minStock));
+    setPurchaseDate(p.purchaseDate || '');
+    setExpiryDate(p.expiryDate || '');
     setImageUrl(p.imageUrl || '');
     setModalOpen(true);
   };
@@ -104,6 +141,8 @@ export const ProductsView: React.FC = () => {
         sellPrice: Number(sellPrice) || 0,
         stock: Number(stock) || 0,
         minStock: Number(minStock) || 0,
+        purchaseDate: purchaseDate.trim(),
+        expiryDate: expiryDate.trim(),
         imageUrl: sanitizeProductImageUrl(imageUrl),
       },
       editingId
@@ -111,32 +150,132 @@ export const ProductsView: React.FC = () => {
     setModalOpen(false);
   };
 
+  const expiryCounts = useMemo(() => {
+    let expired = 0;
+    let expiringSoon = 0;
+    for (const p of products) {
+      const st = getExpiryStatus(p.expiryDate, alertDays);
+      if (st === 'expired') expired += 1;
+      else if (st === 'expiring_soon') expiringSoon += 1;
+    }
+    return { expired, expiringSoon };
+  }, [products, alertDays]);
+
+  const hasActiveDateFilters =
+    expiryFilter !== 'all' ||
+    expiryBefore !== '' ||
+    expiryMonth !== '' ||
+    purchaseDateFilter !== '' ||
+    dateSort !== 'default';
+
+  const clearDateFilters = () => {
+    setExpiryFilter('all');
+    setExpiryBefore('');
+    setExpiryMonth('');
+    setPurchaseDateFilter('');
+    setDateSort('default');
+  };
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return products;
-    return products.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        p.category.toLowerCase().includes(q)
-    );
-  }, [products, search]);
+    const textMatched = !q
+      ? products
+      : products.filter(
+          (p) =>
+            p.name.toLowerCase().includes(q) ||
+            p.sku.toLowerCase().includes(q) ||
+            p.category.toLowerCase().includes(q) ||
+            (p.purchaseDate || '').includes(q) ||
+            (p.expiryDate || '').includes(q)
+        );
+
+    return filterAndSortProductsByDates(textMatched, {
+      expiryStatus: expiryFilter,
+      expiryBefore,
+      expiryMonth,
+      purchaseDate: purchaseDateFilter,
+      sortBy: dateSort,
+      alertDays,
+    });
+  }, [
+    products,
+    search,
+    expiryFilter,
+    expiryBefore,
+    expiryMonth,
+    purchaseDateFilter,
+    dateSort,
+    alertDays,
+  ]);
 
   const previewProfit = (Number(sellPrice) || 0) - (Number(costPrice) || 0);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="relative w-full sm:w-80">
-          <Search className="w-4 h-4 text-titanium-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={t('searchPlaceholder')}
-            className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-lg focus:outline-none focus:border-burgundy-600"
-          />
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
+          <div className="relative w-full sm:w-80">
+            <Search className="w-4 h-4 text-titanium-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={
+                trackingEnabled
+                  ? lang === 'my'
+                    ? 'အမည် / SKU / ရက်စွဲ (YYYY-MM-DD) ဖြင့် ရှာရန်...'
+                    : 'Search name, SKU, or YYYY-MM-DD...'
+                  : t('searchPlaceholder')
+              }
+              className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-lg focus:outline-none focus:border-burgundy-600"
+            />
+          </div>
+
+          {trackingEnabled && (expiryCounts.expired > 0 || expiryCounts.expiringSoon > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {expiryCounts.expired > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpiryFilter((prev) => (prev === 'expired' ? 'all' : 'expired'))
+                  }
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                    expiryFilter === 'expired'
+                      ? 'bg-red-700 text-white border-red-700 dark:bg-red-600 dark:border-red-600'
+                      : 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100 dark:bg-red-950/60 dark:text-red-300 dark:border-red-800/70'
+                  }`}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>
+                    {t('expiryExpired')}: <span className="font-mono-num">{expiryCounts.expired}</span>
+                  </span>
+                </button>
+              )}
+              {expiryCounts.expiringSoon > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpiryFilter((prev) =>
+                      prev === 'expiring_soon' ? 'all' : 'expiring_soon'
+                    )
+                  }
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                    expiryFilter === 'expiring_soon'
+                      ? 'bg-amber-600 text-white border-amber-600'
+                      : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70'
+                  }`}
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>
+                    {t('expiryExpiringSoon')}:{' '}
+                    <span className="font-mono-num">{expiryCounts.expiringSoon}</span>
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
+
         {canManageProducts && (
           <button
             onClick={openAdd}
@@ -148,6 +287,101 @@ export const ProductsView: React.FC = () => {
         )}
       </div>
 
+      {/* Pharmacy / Shelf-Life Date Search & Filter Bar */}
+      {(trackingEnabled || hasActiveDateFilters) && (
+        <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-3.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 items-end">
+            <div>
+              <label className="block text-[11px] font-medium text-titanium-500 dark:text-titanium-400 mb-1">
+                {t('expiryStatusLabel')}
+              </label>
+              <select
+                value={expiryFilter}
+                onChange={(e) => setExpiryFilter(e.target.value as ExpiryFilterOption)}
+                className="w-full px-2.5 py-1.5 text-xs bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+              >
+                <option value="all">{t('expiryAll')}</option>
+                <option value="expired">{t('expiryExpired')}</option>
+                <option value="expiring_soon">{t('expiryExpiringSoon')}</option>
+                <option value="valid">{t('expiryValid')}</option>
+                <option value="has_expiry">{t('expiryHasDate')}</option>
+                <option value="no_expiry">{t('expiryNoDate')}</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-titanium-500 dark:text-titanium-400 mb-1">
+                {t('filterExpiryBefore')}
+              </label>
+              <input
+                type="date"
+                value={expiryBefore}
+                onChange={(e) => setExpiryBefore(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-titanium-500 dark:text-titanium-400 mb-1">
+                {t('filterExpiryMonth')}
+              </label>
+              <input
+                type="month"
+                value={expiryMonth}
+                onChange={(e) => setExpiryMonth(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-titanium-500 dark:text-titanium-400 mb-1">
+                {t('filterPurchaseDate')}
+              </label>
+              <input
+                type="date"
+                value={purchaseDateFilter}
+                onChange={(e) => setPurchaseDateFilter(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-titanium-500 dark:text-titanium-400 mb-1">
+                {lang === 'my' ? 'စီစဉ်ပုံ' : 'Sort By'}
+              </label>
+              <select
+                value={dateSort}
+                onChange={(e) => setDateSort(e.target.value as ProductDateSortOption)}
+                className="w-full px-2.5 py-1.5 text-xs bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+              >
+                <option value="default">{t('sortDefault')}</option>
+                <option value="expiry_asc">{t('sortExpiryAsc')}</option>
+                <option value="expiry_desc">
+                  {lang === 'my' ? 'သက်တမ်း အဝေးဆုံးအရင်' : 'Expiry (Latest First)'}
+                </option>
+                <option value="purchase_desc">{t('sortPurchaseDesc')}</option>
+              </select>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-mono-num text-titanium-500 dark:text-titanium-400">
+                {filtered.length}/{products.length}
+              </span>
+              {hasActiveDateFilters && (
+                <button
+                  type="button"
+                  onClick={clearDateFilters}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-titanium-700 dark:text-titanium-200 bg-titanium-100 hover:bg-titanium-200 dark:bg-titanium-800 dark:hover:bg-titanium-700 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  {lang === 'my' ? 'ပြန်ရှင်း' : 'Reset'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
@@ -156,6 +390,11 @@ export const ProductsView: React.FC = () => {
                 <th className="px-5 py-3 font-medium">{t('sku')}</th>
                 <th className="px-4 py-3 font-medium">{t('productName')}</th>
                 <th className="px-4 py-3 font-medium">{t('category')}</th>
+                {trackingEnabled && (
+                  <th className="px-4 py-3 font-medium whitespace-nowrap">
+                    {t('purchaseDate')} / {t('expiryDate')}
+                  </th>
+                )}
                 {canViewCostProfit && (
                   <>
                     <th className="px-4 py-3 font-medium text-right">{t('costPrice')}</th>
@@ -201,6 +440,39 @@ export const ProductsView: React.FC = () => {
                     <td className="px-4 py-3 text-xs text-titanium-600 dark:text-titanium-400">
                       {p.category} · {p.unit}
                     </td>
+                    {trackingEnabled && (
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        {!p.purchaseDate && !p.expiryDate ? (
+                          <span className="text-xs text-titanium-400 dark:text-titanium-600">-</span>
+                        ) : (
+                          <div className="space-y-1">
+                            {p.purchaseDate && (
+                              <div className="text-[11px] font-mono-num text-titanium-500 dark:text-titanium-400">
+                                PUR: {p.purchaseDate}
+                              </div>
+                            )}
+                            {p.expiryDate && (() => {
+                              const expStatus = getExpiryStatus(p.expiryDate, alertDays);
+                              const daysLeft = getDaysUntilExpiry(p.expiryDate);
+                              return (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs font-mono-num font-medium text-titanium-800 dark:text-titanium-200">
+                                    EXP: {p.expiryDate}
+                                  </span>
+                                  <span
+                                    className={`px-1.5 py-0.5 text-[10px] font-mono-num font-semibold rounded border ${getExpiryBadgeClasses(
+                                      expStatus
+                                    )}`}
+                                  >
+                                    {formatExpiryCountdown(daysLeft, lang)}
+                                  </span>
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        )}
+                      </td>
+                    )}
                     {canViewCostProfit && (
                       <>
                         <td className="px-4 py-3 text-right font-mono-num text-titanium-700 dark:text-titanium-300 whitespace-nowrap">
@@ -259,6 +531,23 @@ export const ProductsView: React.FC = () => {
                   </tr>
                 );
               })}
+              {filtered.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={
+                      4 +
+                      (trackingEnabled ? 1 : 0) +
+                      (canViewCostProfit ? 2 : 0) +
+                      (showActionsCol ? 1 : 0)
+                    }
+                    className="px-5 py-10 text-center text-sm text-titanium-500 dark:text-titanium-400"
+                  >
+                    {lang === 'my'
+                      ? 'ရှာဖွေမှုနှင့် ကိုက်ညီသော ပစ္စည်း မရှိပါ။'
+                      : 'No matching products found.'}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -434,6 +723,69 @@ export const ProductsView: React.FC = () => {
                   />
                 </div>
               </div>
+
+              {trackingEnabled && (
+                <div className="bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-800 rounded-lg p-3.5 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
+                        {t('purchaseDate')}
+                      </label>
+                      <input
+                        type="date"
+                        value={purchaseDate}
+                        onChange={(e) => setPurchaseDate(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
+                        {t('expiryDate')}
+                      </label>
+                      <input
+                        type="date"
+                        value={expiryDate}
+                        onChange={(e) => setExpiryDate(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-titanium-500 dark:text-titanium-400">
+                      {lang === 'my' ? 'သက်တမ်း အမြန်ရွေးရန်:' : 'Quick shelf life:'}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[
+                        { label: '+6M', months: 6 },
+                        { label: '+1Y', months: 12 },
+                        { label: '+2Y', months: 24 },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() =>
+                            setExpiryDate(
+                              addMonthsISO(purchaseDate || getTodayISO(), preset.months)
+                            )
+                          }
+                          className="px-2 py-1 text-[11px] font-mono-num font-semibold rounded border border-titanium-200 dark:border-titanium-700 bg-white dark:bg-titanium-900 text-titanium-700 dark:text-titanium-300 hover:bg-titanium-100 dark:hover:bg-titanium-800"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                      {expiryDate && (
+                        <button
+                          type="button"
+                          onClick={() => setExpiryDate('')}
+                          className="px-2 py-1 text-[11px] font-medium rounded border border-titanium-200 dark:border-titanium-700 text-titanium-500 hover:text-red-600 dark:hover:text-red-400"
+                        >
+                          {lang === 'my' ? 'ဖျက်' : 'Clear'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2 px-5 py-3.5 border-t border-titanium-200 dark:border-titanium-800">

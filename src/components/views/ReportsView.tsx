@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Download, FileSpreadsheet } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Award, ChevronLeft, ChevronRight, Download, FileSpreadsheet, Search } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -19,11 +19,25 @@ import {
   type ExcelExportColumn,
 } from '../../lib/format';
 import {
+  computeMonthlyBestSellers,
+  formatYearMonthLabel,
+  shiftYearMonth,
+  type BestSellerSortBy,
+} from '../../lib/bestSellers';
+import {
   DateFilterBar,
   createDefaultDateFilter,
   matchesDateFilter,
   type DateFilterValue,
 } from '../DateFilterBar';
+
+export type ReportMode = 'daily' | 'monthly' | 'yearly' | 'bestsellers';
+
+interface ReportsViewProps {
+  initialMode?: ReportMode;
+  initialMonth?: string;
+  initialTriggerKey?: number;
+}
 
 interface SummaryRow {
   period: string;
@@ -35,17 +49,32 @@ interface SummaryRow {
   netProfit: number;
 }
 
-export const ReportsView: React.FC = () => {
-  const { sales, expenses, shop, lang, darkMode, showToast, effectivePermissions } = usePos();
+export const ReportsView: React.FC<ReportsViewProps> = ({
+  initialMode,
+  initialMonth,
+  initialTriggerKey,
+}) => {
+  const { sales, expenses, products, shop, lang, darkMode, showToast, effectivePermissions } = usePos();
   const t = useT(lang);
 
   const canViewCostProfit = effectivePermissions.viewCostAndProfit;
   const canViewExpenses = effectivePermissions.viewExpenses || canViewCostProfit;
 
-  const [mode, setMode] = useState<'daily' | 'monthly' | 'yearly'>('monthly');
+  const currentMonthISO = getTodayISO().slice(0, 7);
+  const [mode, setMode] = useState<ReportMode>(initialMode || 'monthly');
   const [dateFilter, setDateFilter] = useState<DateFilterValue>(() =>
     createDefaultDateFilter('all')
   );
+  const [bestSellerMonth, setBestSellerMonth] = useState<string>(initialMonth || currentMonthISO);
+  const [bestSellerSort, setBestSellerSort] = useState<BestSellerSortBy>('qty');
+  const [bestSellerCategory, setBestSellerCategory] = useState<string>('ALL');
+  const [bestSellerSearch, setBestSellerSearch] = useState<string>('');
+
+  useEffect(() => {
+    if (!initialTriggerKey) return;
+    if (initialMode) setMode(initialMode);
+    if (initialMonth) setBestSellerMonth(initialMonth);
+  }, [initialTriggerKey, initialMode, initialMonth]);
 
   const filteredSales = useMemo(
     () => sales.filter((s) => matchesDateFilter(s.date, dateFilter)),
@@ -115,6 +144,83 @@ export const ReportsView: React.FC = () => {
     [summaryRows]
   );
 
+  const productCategories = useMemo(() => {
+    const set = new Set(products.map((p) => p.category).filter(Boolean));
+    return ['ALL', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
+  }, [products]);
+
+  const effectiveBestSellerSort: BestSellerSortBy =
+    !canViewCostProfit && bestSellerSort === 'profit' ? 'qty' : bestSellerSort;
+
+  const bestSellersSummary = useMemo(
+    () =>
+      computeMonthlyBestSellers({
+        sales,
+        products,
+        month: bestSellerMonth,
+        sortBy: effectiveBestSellerSort,
+        category: bestSellerCategory,
+        search: bestSellerSearch,
+      }),
+    [sales, products, bestSellerMonth, effectiveBestSellerSort, bestSellerCategory, bestSellerSearch]
+  );
+
+  const buildBestSellersDataset = () => {
+    const columns: ExcelExportColumn[] = [
+      { header: lang === 'my' ? 'အဆင့်' : 'Rank', widthPx: 65, align: 'center', type: 'number' },
+      { header: t('sku'), widthPx: 120, align: 'left', type: 'text' },
+      { header: t('productName'), widthPx: 230, align: 'left', type: 'text' },
+      { header: t('category'), widthPx: 130, align: 'left', type: 'text' },
+      { header: t('unit'), widthPx: 80, align: 'center', type: 'text' },
+      { header: t('unitsSold'), widthPx: 115, align: 'right', type: 'number' },
+      { header: t('orderCount'), widthPx: 100, align: 'right', type: 'number' },
+      { header: t('salesShare'), widthPx: 95, align: 'right', type: 'text' },
+      { header: `${t('revenue')} (MMK)`, widthPx: 145, align: 'right', type: 'number' },
+      ...(canViewCostProfit
+        ? [{ header: `${t('profit')} (MMK)`, widthPx: 145, align: 'right' as const, type: 'number' as const }]
+        : []),
+      { header: t('stock'), widthPx: 95, align: 'right', type: 'number' },
+    ];
+
+    const rows: (string | number)[][] = bestSellersSummary.items.map((item) => {
+      const share =
+        effectiveBestSellerSort === 'qty'
+          ? item.qtySharePercent
+          : item.revenueSharePercent;
+      return [
+        item.rank,
+        item.sku,
+        item.name,
+        item.category,
+        item.unit,
+        item.qtySold,
+        item.orderCount,
+        `${share}%`,
+        item.revenue,
+        ...(canViewCostProfit ? [item.profit] : []),
+        item.currentStock ?? '',
+      ];
+    });
+
+    if (rows.length > 0) {
+      rows.push([
+        '',
+        '',
+        lang === 'my' ? 'စုစုပေါင်း (TOTAL)' : 'TOTAL',
+        `${bestSellersSummary.distinctProductsCount} ${t('items')}`,
+        '',
+        bestSellersSummary.totalUnitsSold,
+        bestSellersSummary.totalOrders,
+        '100%',
+        bestSellersSummary.totalRevenue,
+        ...(canViewCostProfit ? [bestSellersSummary.totalProfit] : []),
+        '',
+      ]);
+    }
+
+    return { columns, rows };
+  };
+
   const buildSummaryDataset = () => {
     const columns: ExcelExportColumn[] = [
       { header: lang === 'my' ? 'စဉ်' : 'No.', widthPx: 55, align: 'center', type: 'number' },
@@ -159,8 +265,24 @@ export const ReportsView: React.FC = () => {
   };
 
   const handleExportSummaryCsv = () => {
-    const { columns, rows } = buildSummaryDataset();
     const cleanShop = shop.shopName.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 24) || 'Shop';
+    if (mode === 'bestsellers') {
+      const { columns, rows } = buildBestSellersDataset();
+      const monthSlug = bestSellerMonth === 'all' ? 'All_Time' : bestSellerMonth;
+      exportToCsv(
+        `${cleanShop}_Best_Sellers_${monthSlug}.csv`,
+        columns.map((c) => c.header),
+        rows
+      );
+      showToast(
+        lang === 'my'
+          ? 'ရောင်းအားအကောင်းဆုံးစာရင်း CSV ဖိုင် ဒေါင်းလုဒ်လုပ်ပြီးပါပြီ။'
+          : 'Best sellers CSV exported.'
+      );
+      return;
+    }
+
+    const { columns, rows } = buildSummaryDataset();
     const modeLabel = mode === 'daily' ? 'Daily' : mode === 'monthly' ? 'Monthly' : 'Yearly';
     const modeLabelMy = mode === 'daily' ? 'နေ့စဉ်' : mode === 'monthly' ? 'လချုပ်' : 'နှစ်ချုပ်';
     exportToCsv(
@@ -176,8 +298,32 @@ export const ReportsView: React.FC = () => {
   };
 
   const handleExportSummaryExcel = () => {
-    const { columns, rows } = buildSummaryDataset();
     const cleanShop = shop.shopName.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 24) || 'Shop';
+    if (mode === 'bestsellers') {
+      const { columns, rows } = buildBestSellersDataset();
+      const monthSlug = bestSellerMonth === 'all' ? 'All_Time' : bestSellerMonth;
+      const monthLabel =
+        bestSellerMonth === 'all'
+          ? t('filterAll')
+          : formatYearMonthLabel(bestSellerMonth, lang);
+      exportToExcelSpreadsheet({
+        filename: `${cleanShop}_Best_Sellers_${monthSlug}.xls`,
+        sheetName: `Best Sellers ${monthSlug}`.slice(0, 31),
+        title: `${shop.shopName} — ${t('monthlyBestSellers')} (${monthLabel})`,
+        subtitle: `${lang === 'my' ? 'ထုတ်ယူသည့်ရက်စွဲ' : 'Exported'}: ${getTodayISO()}`,
+        columns,
+        rows,
+        hasTotalRow: rows.length > 0,
+      });
+      showToast(
+        lang === 'my'
+          ? 'ရောင်းအားအကောင်းဆုံးစာရင်း Excel (.xls) ဒေါင်းလုဒ်လုပ်ပြီးပါပြီ။'
+          : 'Best sellers Excel report exported.'
+      );
+      return;
+    }
+
+    const { columns, rows } = buildSummaryDataset();
     const modeLabel = mode === 'daily' ? 'Daily' : mode === 'monthly' ? 'Monthly' : 'Yearly';
     const modeTitle =
       mode === 'daily'
@@ -335,11 +481,23 @@ export const ReportsView: React.FC = () => {
 
   const chartData = useMemo(() => [...summaryRows].reverse(), [summaryRows]);
 
+  const bestSellersChartData = useMemo(
+    () =>
+      bestSellersSummary.items.slice(0, 10).map((item) => ({
+        name: item.name.length > 16 ? `${item.name.slice(0, 15)}…` : item.name,
+        fullName: item.name,
+        qtySold: item.qtySold,
+        revenue: item.revenue,
+        profit: item.profit,
+      })),
+    [bestSellersSummary.items]
+  );
+
   return (
     <div className="space-y-6 pb-20">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-1 p-1 bg-titanium-200/70 dark:bg-titanium-800 rounded-lg">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-titanium-200/70 dark:bg-titanium-800 rounded-lg">
           <button
             onClick={() => setMode('daily')}
             className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
@@ -370,6 +528,17 @@ export const ReportsView: React.FC = () => {
           >
             {t('yearlySummary')}
           </button>
+          <button
+            onClick={() => setMode('bestsellers')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              mode === 'bestsellers'
+                ? 'bg-white dark:bg-titanium-900 text-burgundy-800 dark:text-burgundy-200 shadow-xs font-semibold'
+                : 'text-titanium-600 dark:text-titanium-400 hover:text-titanium-900 dark:hover:text-titanium-50'
+            }`}
+          >
+            <Award className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            {t('bestSellersTab')}
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -389,7 +558,11 @@ export const ReportsView: React.FC = () => {
               ? t('exportDailyCsv')
               : mode === 'monthly'
               ? t('exportMonthlyCsv')
-              : t('exportYearlyCsv')}
+              : mode === 'yearly'
+              ? t('exportYearlyCsv')
+              : lang === 'my'
+              ? 'ရောင်းအားအကောင်းဆုံး CSV'
+              : 'Best Sellers CSV'}
           </button>
           <button
             onClick={handleExportSalesDetailExcel}
@@ -408,14 +581,451 @@ export const ReportsView: React.FC = () => {
         </div>
       </div>
 
-      {/* Data Filter Bar */}
-      <DateFilterBar
-        value={dateFilter}
-        onChange={setDateFilter}
-        lang={lang}
-        resultCount={filteredSales.length}
-        totalCount={sales.length}
-      />
+      {mode === 'bestsellers' ? (
+        <>
+          {/* Monthly Best-Selling Controls */}
+          <div className="bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg p-0.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setBestSellerMonth((m) =>
+                      shiftYearMonth(m === 'all' ? currentMonthISO : m, -1)
+                    )
+                  }
+                  aria-label={lang === 'my' ? 'ပြီးခဲ့သောလ' : 'Previous month'}
+                  className="p-1.5 text-titanium-600 dark:text-titanium-300 hover:bg-titanium-200/70 dark:hover:bg-titanium-800 rounded-md transition-colors"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  type="month"
+                  value={bestSellerMonth === 'all' ? currentMonthISO : bestSellerMonth}
+                  onChange={(e) => {
+                    if (e.target.value) setBestSellerMonth(e.target.value);
+                  }}
+                  aria-label={t('filterByMonth')}
+                  className="px-2 py-1 text-xs font-mono-num bg-transparent text-titanium-900 dark:text-titanium-100 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setBestSellerMonth((m) =>
+                      shiftYearMonth(m === 'all' ? currentMonthISO : m, 1)
+                    )
+                  }
+                  aria-label={lang === 'my' ? 'နောက်လ' : 'Next month'}
+                  className="p-1.5 text-titanium-600 dark:text-titanium-300 hover:bg-titanium-200/70 dark:hover:bg-titanium-800 rounded-md transition-colors"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {bestSellerMonth !== currentMonthISO && (
+                <button
+                  type="button"
+                  onClick={() => setBestSellerMonth(currentMonthISO)}
+                  className="px-2.5 py-1.5 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 bg-burgundy-50 hover:bg-burgundy-100 dark:bg-burgundy-950/60 dark:hover:bg-burgundy-900/60 border border-burgundy-200/70 dark:border-burgundy-800/70 rounded-lg whitespace-nowrap transition-colors"
+                >
+                  {t('thisMonthLabel')}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  setBestSellerMonth((m) => (m === 'all' ? currentMonthISO : 'all'))
+                }
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border whitespace-nowrap transition-colors ${
+                  bestSellerMonth === 'all'
+                    ? 'bg-burgundy-700 text-white border-burgundy-700 dark:bg-burgundy-600 dark:border-burgundy-600'
+                    : 'bg-white dark:bg-titanium-900 text-titanium-600 dark:text-titanium-300 border-titanium-200 dark:border-titanium-700 hover:bg-titanium-50 dark:hover:bg-titanium-800'
+                }`}
+              >
+                {t('filterAll')}
+              </button>
+
+              <select
+                value={bestSellerCategory}
+                onChange={(e) => setBestSellerCategory(e.target.value)}
+                aria-label={t('category')}
+                className="px-2.5 py-1.5 text-xs bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg text-titanium-900 dark:text-titanium-100 focus:outline-none focus:border-burgundy-600"
+              >
+                {productCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat === 'ALL' ? t('allCategories') : cat}
+                  </option>
+                ))}
+              </select>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-titanium-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={bestSellerSearch}
+                  onChange={(e) => setBestSellerSearch(e.target.value)}
+                  placeholder={t('searchPlaceholder')}
+                  className="pl-8 pr-3 py-1.5 text-xs bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg text-titanium-900 dark:text-titanium-100 focus:outline-none focus:border-burgundy-600 w-44 sm:w-52"
+                />
+              </div>
+            </div>
+
+            <div className="inline-flex items-center gap-1 p-1 bg-titanium-100 dark:bg-titanium-800 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setBestSellerSort('qty')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  effectiveBestSellerSort === 'qty'
+                    ? 'bg-white dark:bg-titanium-900 text-burgundy-800 dark:text-burgundy-200 shadow-xs font-semibold'
+                    : 'text-titanium-600 dark:text-titanium-300 hover:text-titanium-900 dark:hover:text-titanium-50'
+                }`}
+              >
+                {t('sortByQty')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setBestSellerSort('revenue')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  effectiveBestSellerSort === 'revenue'
+                    ? 'bg-white dark:bg-titanium-900 text-burgundy-800 dark:text-burgundy-200 shadow-xs font-semibold'
+                    : 'text-titanium-600 dark:text-titanium-300 hover:text-titanium-900 dark:hover:text-titanium-50'
+                }`}
+              >
+                {t('sortByRevenue')}
+              </button>
+              {canViewCostProfit && (
+                <button
+                  type="button"
+                  onClick={() => setBestSellerSort('profit')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    effectiveBestSellerSort === 'profit'
+                      ? 'bg-white dark:bg-titanium-900 text-burgundy-800 dark:text-burgundy-200 shadow-xs font-semibold'
+                      : 'text-titanium-600 dark:text-titanium-300 hover:text-titanium-900 dark:hover:text-titanium-50'
+                  }`}
+                >
+                  {t('sortByProfit')}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Summary Strip */}
+          <div
+            className={`grid grid-cols-1 sm:grid-cols-2 ${
+              canViewCostProfit ? 'xl:grid-cols-4' : 'xl:grid-cols-3'
+            } gap-4`}
+          >
+            <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-4 shadow-xs">
+              <div className="text-xs font-medium text-titanium-500 dark:text-titanium-400">
+                {t('selectedPeriod')}
+              </div>
+              <div className="mt-1.5 text-lg font-bold text-burgundy-800 dark:text-burgundy-200 truncate">
+                {bestSellerMonth === 'all'
+                  ? t('filterAll')
+                  : formatYearMonthLabel(bestSellerMonth, lang)}
+              </div>
+              <div className="mt-1 text-xs text-titanium-500 dark:text-titanium-400 font-mono-num">
+                {bestSellersSummary.distinctProductsCount} {t('items')} ·{' '}
+                {bestSellersSummary.totalOrders} {t('orders')}
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-4 shadow-xs">
+              <div className="text-xs font-medium text-titanium-500 dark:text-titanium-400">
+                {t('totalUnitsSoldLabel')}
+              </div>
+              <div className="mt-1.5 text-2xl font-bold font-mono-num text-titanium-900 dark:text-titanium-50">
+                {bestSellersSummary.totalUnitsSold.toLocaleString('en-US')}
+              </div>
+              <div className="mt-1 text-xs text-titanium-500 dark:text-titanium-400">
+                {bestSellersSummary.items[0]
+                  ? `#1: ${bestSellersSummary.items[0].name}`
+                  : '-'}
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-4 shadow-xs">
+              <div className="text-xs font-medium text-titanium-500 dark:text-titanium-400">
+                {t('revenue')}
+              </div>
+              <div className="mt-1.5 text-2xl font-bold font-mono-num text-burgundy-800 dark:text-burgundy-200">
+                {formatMMK(bestSellersSummary.totalRevenue)}
+              </div>
+              <div className="mt-1 text-xs text-titanium-500 dark:text-titanium-400">
+                {t('monthlyBestSellers')}
+              </div>
+            </div>
+
+            {canViewCostProfit && (
+              <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-4 shadow-xs">
+                <div className="text-xs font-medium text-titanium-500 dark:text-titanium-400">
+                  {t('profit')}
+                </div>
+                <div
+                  className={`mt-1.5 text-2xl font-bold font-mono-num ${
+                    bestSellersSummary.totalProfit >= 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-red-700 dark:text-red-400'
+                  }`}
+                >
+                  {formatMMK(bestSellersSummary.totalProfit)}
+                </div>
+                <div className="mt-1 text-xs text-titanium-500 dark:text-titanium-400">
+                  {t('grossProfit')}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Top 10 Chart */}
+          <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-5">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-sm font-semibold text-titanium-900 dark:text-titanium-50">
+                {t('topProductsChart')} (
+                {bestSellerMonth === 'all'
+                  ? t('filterAll')
+                  : formatYearMonthLabel(bestSellerMonth, lang)}
+                )
+              </h3>
+              <span className="text-xs font-mono-num text-titanium-500 dark:text-titanium-400">
+                {effectiveBestSellerSort === 'qty' ? t('unitsSold') : 'MMK (Ks)'}
+              </span>
+            </div>
+            {bestSellersChartData.length === 0 ? (
+              <div className="h-56 flex items-center justify-center text-sm text-titanium-500 dark:text-titanium-400">
+                {t('noBestSellersForMonth')}
+              </div>
+            ) : (
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={bestSellersChartData}
+                    margin={{ top: 8, right: 8, left: 4, bottom: 8 }}
+                  >
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      vertical={false}
+                      stroke={darkMode ? '#1b253b' : '#dce3ef'}
+                    />
+                    <XAxis
+                      dataKey="name"
+                      tick={{ fontSize: 11, fill: darkMode ? '#8c99b2' : '#606e88' }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 11, fill: darkMode ? '#8c99b2' : '#606e88' }}
+                      axisLine={false}
+                      tickLine={false}
+                      tickFormatter={(v) =>
+                        effectiveBestSellerSort === 'qty'
+                          ? String(v)
+                          : `${Math.round(Number(v) / 1000)}k`
+                      }
+                    />
+                    <Tooltip
+                      formatter={(value: unknown) =>
+                        effectiveBestSellerSort === 'qty'
+                          ? `${Number(value).toLocaleString('en-US')}`
+                          : formatMMK(Number(value) || 0)
+                      }
+                      labelFormatter={(_, payload) =>
+                        payload?.[0]?.payload?.fullName || ''
+                      }
+                      contentStyle={{
+                        backgroundColor: darkMode ? '#101729' : '#ffffff',
+                        borderColor: darkMode ? '#1b253b' : '#dce3ef',
+                        color: darkMode ? '#f6f8fc' : '#101729',
+                        borderRadius: '8px',
+                        fontSize: '12px',
+                      }}
+                    />
+                    <Bar
+                      dataKey={
+                        effectiveBestSellerSort === 'qty'
+                          ? 'qtySold'
+                          : effectiveBestSellerSort === 'profit'
+                          ? 'profit'
+                          : 'revenue'
+                      }
+                      name={
+                        effectiveBestSellerSort === 'qty'
+                          ? t('unitsSold')
+                          : effectiveBestSellerSort === 'profit'
+                          ? t('profit')
+                          : t('revenue')
+                      }
+                      fill={
+                        effectiveBestSellerSort === 'profit'
+                          ? darkMode
+                            ? '#4ade80'
+                            : '#2f7d4e'
+                          : darkMode
+                          ? '#5c8eff'
+                          : '#1738b5'
+                      }
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={40}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+
+          {/* Full Best-Selling Products Ranking Table */}
+          <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-titanium-50 dark:bg-titanium-950/60 text-xs text-titanium-500 dark:text-titanium-400 border-b border-titanium-200 dark:border-titanium-800">
+                  <tr>
+                    <th className="px-4 py-3 font-medium text-center w-14">#</th>
+                    <th className="px-4 py-3 font-medium">{t('sku')}</th>
+                    <th className="px-4 py-3 font-medium">{t('productName')}</th>
+                    <th className="px-4 py-3 font-medium">{t('category')}</th>
+                    <th className="px-4 py-3 font-medium text-right">{t('unitsSold')}</th>
+                    <th className="px-4 py-3 font-medium text-right">{t('orderCount')}</th>
+                    <th className="px-4 py-3 font-medium text-right">{t('salesShare')}</th>
+                    <th className="px-4 py-3 font-medium text-right">{t('revenue')}</th>
+                    {canViewCostProfit && (
+                      <th className="px-4 py-3 font-medium text-right">{t('profit')}</th>
+                    )}
+                    <th className="px-5 py-3 font-medium text-right">{t('stock')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-titanium-100 dark:divide-titanium-800">
+                  {bestSellersSummary.items.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={canViewCostProfit ? 10 : 9}
+                        className="px-5 py-10 text-center text-titanium-500 dark:text-titanium-400"
+                      >
+                        {t('noBestSellersForMonth')}
+                      </td>
+                    </tr>
+                  ) : (
+                    <>
+                      {bestSellersSummary.items.map((item) => {
+                        const share =
+                          effectiveBestSellerSort === 'qty'
+                            ? item.qtySharePercent
+                            : item.revenueSharePercent;
+                        const isLowStock =
+                          item.currentStock !== null &&
+                          item.minStock !== null &&
+                          item.currentStock <= item.minStock;
+                        const rankClass =
+                          item.rank === 1
+                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border-amber-300/80 dark:border-amber-700'
+                            : item.rank === 2
+                            ? 'bg-titanium-200/80 text-titanium-800 dark:bg-titanium-800 dark:text-titanium-200 border-titanium-300 dark:border-titanium-700'
+                            : item.rank === 3
+                            ? 'bg-orange-100 text-orange-800 dark:bg-orange-950/70 dark:text-orange-300 border-orange-300/80 dark:border-orange-700'
+                            : 'bg-titanium-50 text-titanium-600 dark:bg-titanium-900 dark:text-titanium-400 border-titanium-200 dark:border-titanium-800';
+                        return (
+                          <tr
+                            key={`${item.productId}-${item.sku}`}
+                            className="hover:bg-titanium-50/70 dark:hover:bg-titanium-800/40"
+                          >
+                            <td className="px-4 py-3 text-center">
+                              <span
+                                className={`inline-flex items-center justify-center w-6 h-6 rounded-md border text-xs font-mono-num font-bold ${rankClass}`}
+                              >
+                                {item.rank}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 font-mono-num text-xs text-titanium-500 dark:text-titanium-400 whitespace-nowrap">
+                              {item.sku}
+                            </td>
+                            <td className="px-4 py-3 font-medium text-titanium-900 dark:text-titanium-50 min-w-[180px]">
+                              {item.name}
+                            </td>
+                            <td className="px-4 py-3 text-xs text-titanium-600 dark:text-titanium-300 whitespace-nowrap">
+                              {item.category}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono-num font-bold text-burgundy-800 dark:text-burgundy-200 whitespace-nowrap">
+                              {item.qtySold.toLocaleString('en-US')} {item.unit}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono-num text-titanium-600 dark:text-titanium-400">
+                              {item.orderCount}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono-num text-xs text-titanium-600 dark:text-titanium-300">
+                              {share}%
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono-num font-semibold text-titanium-900 dark:text-titanium-50 whitespace-nowrap">
+                              {formatMMK(item.revenue)}
+                            </td>
+                            {canViewCostProfit && (
+                              <td
+                                className={`px-4 py-3 text-right font-mono-num font-bold whitespace-nowrap ${
+                                  item.profit >= 0
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-red-700 dark:text-red-400'
+                                }`}
+                              >
+                                {formatMMK(item.profit)}
+                              </td>
+                            )}
+                            <td
+                              className={`px-5 py-3 text-right font-mono-num whitespace-nowrap ${
+                                item.currentStock === null
+                                  ? 'text-titanium-400'
+                                  : item.currentStock <= 0
+                                  ? 'text-red-700 dark:text-red-400 font-bold'
+                                  : isLowStock
+                                  ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                                  : 'text-titanium-600 dark:text-titanium-300'
+                              }`}
+                            >
+                              {item.currentStock === null
+                                ? '-'
+                                : `${item.currentStock} ${item.unit}`}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      <tr className="bg-titanium-50 dark:bg-titanium-950/60 font-bold border-t border-titanium-200 dark:border-titanium-800 text-titanium-900 dark:text-titanium-50">
+                        <td className="px-4 py-3" />
+                        <td className="px-4 py-3" />
+                        <td className="px-4 py-3">TOTAL</td>
+                        <td className="px-4 py-3 text-xs font-normal text-titanium-500 dark:text-titanium-400">
+                          {bestSellersSummary.distinctProductsCount} {t('items')}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono-num">
+                          {bestSellersSummary.totalUnitsSold.toLocaleString('en-US')}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono-num">
+                          {bestSellersSummary.totalOrders}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono-num">100%</td>
+                        <td className="px-4 py-3 text-right font-mono-num">
+                          {formatMMK(bestSellersSummary.totalRevenue)}
+                        </td>
+                        {canViewCostProfit && (
+                          <td className="px-4 py-3 text-right font-mono-num text-emerald-700 dark:text-emerald-400">
+                            {formatMMK(bestSellersSummary.totalProfit)}
+                          </td>
+                        )}
+                        <td className="px-5 py-3" />
+                      </tr>
+                    </>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          {/* Data Filter Bar */}
+          <DateFilterBar
+            value={dateFilter}
+            onChange={setDateFilter}
+            lang={lang}
+            resultCount={filteredSales.length}
+            totalCount={sales.length}
+          />
 
       {/* Chart */}
       <div className="bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-xl p-5">
@@ -563,6 +1173,8 @@ export const ReportsView: React.FC = () => {
           </table>
         </div>
       </div>
+        </>
+      )}
 
       {/* One-Click Accounting 'Download CSV' Floating Action Button */}
       <button

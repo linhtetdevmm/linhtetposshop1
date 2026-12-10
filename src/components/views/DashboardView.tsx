@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -12,7 +12,11 @@ import {
   ArrowDownLeft,
   ArrowRight,
   ArrowUpRight,
+  Award,
   CalendarCheck2,
+  CalendarClock,
+  ChevronLeft,
+  ChevronRight,
   FileDown,
   Lock,
   Plus,
@@ -26,6 +30,20 @@ import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
 import { exportElementToPdf, formatMMK, getTodayISO } from '../../lib/format';
 import {
+  computeMonthlyBestSellers,
+  formatYearMonthLabel,
+  shiftYearMonth,
+} from '../../lib/bestSellers';
+import {
+  filterAndSortProductsByDates,
+  formatExpiryCountdown,
+  getDaysUntilExpiry,
+  getExpiryBadgeClasses,
+  getExpiryStatus,
+  getShopExpiryAlertDays,
+  isExpiryTrackingEnabled,
+} from '../../lib/expiryAlerts';
+import {
   DateFilterBar,
   createDefaultDateFilter,
   describeDateFilter,
@@ -38,11 +56,13 @@ const EXPENSE_CATEGORIES = ['Rent', 'Utilities', 'Staff', 'Transport', 'Packagin
 interface DashboardViewProps {
   onNavigate: (tab: NavTab) => void;
   onOpenVoucher: (sale: Sale) => void;
+  onOpenBestSellers?: (month: string) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onOpenVoucher,
+  onOpenBestSellers,
 }) => {
   const {
     shop,
@@ -59,6 +79,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     effectivePermissions,
   } = usePos();
   const t = useT(lang);
+
+  const trackingEnabled = isExpiryTrackingEnabled(shop);
+  const alertDays = getShopExpiryAlertDays(shop);
 
   const canViewCostProfit = effectivePermissions.viewCostAndProfit;
   const canViewExpenses = effectivePermissions.viewExpenses || canViewCostProfit;
@@ -80,6 +103,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const dailyReportRef = useRef<HTMLDivElement>(null);
   const [exportingDailyPdf, setExportingDailyPdf] = useState(false);
+
+  // Monthly Best Sellers state
+  const currentMonthISO = today.slice(0, 7);
+  const [bestSellerMonth, setBestSellerMonth] = useState<string>(currentMonthISO);
+  const [bestSellerSort, setBestSellerSort] = useState<'qty' | 'revenue'>('qty');
+  const [showAllBestSellers, setShowAllBestSellers] = useState(false);
+
+  useEffect(() => {
+    if (dateFilter.mode === 'month' && dateFilter.month) {
+      setBestSellerMonth(dateFilter.month);
+    }
+  }, [dateFilter.mode, dateFilter.month]);
 
   // Quick Expense Modal State
   const [quickExpenseOpen, setQuickExpenseOpen] = useState(false);
@@ -235,6 +270,43 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       .sort((a, b) => a.month.localeCompare(b.month))
       .slice(-6);
   }, [sales, expenses, dateFilter]);
+
+  const expiryAlertsSummary = useMemo(() => {
+    if (!trackingEnabled) return { items: [], expiredCount: 0, expiringCount: 0 };
+    const alerted = filterAndSortProductsByDates(products, {
+      sortBy: 'expiry_asc',
+      alertDays,
+    }).filter((p) => {
+      const st = getExpiryStatus(p.expiryDate, alertDays);
+      return st === 'expired' || st === 'expiring_soon';
+    });
+    let expiredCount = 0;
+    let expiringCount = 0;
+    for (const p of alerted) {
+      if (getExpiryStatus(p.expiryDate, alertDays) === 'expired') expiredCount += 1;
+      else expiringCount += 1;
+    }
+    return { items: alerted, expiredCount, expiringCount };
+  }, [products, trackingEnabled, alertDays]);
+
+  const bestSellersSummary = useMemo(
+    () =>
+      computeMonthlyBestSellers({
+        sales,
+        products,
+        month: bestSellerMonth,
+        sortBy: bestSellerSort,
+      }),
+    [sales, products, bestSellerMonth, bestSellerSort]
+  );
+
+  const visibleBestSellers = useMemo(
+    () =>
+      showAllBestSellers
+        ? bestSellersSummary.items.slice(0, 20)
+        : bestSellersSummary.items.slice(0, 5),
+    [bestSellersSummary.items, showAllBestSellers]
+  );
 
   const isTodaySelected = dateFilter.mode === 'day' && dateFilter.date === today;
 
@@ -690,6 +762,320 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Pharmacy Expiry & Shelf-Life Watchlist */}
+      {trackingEnabled && (
+        <section
+          aria-label={t('expiryAlertWatchlist')}
+          className="bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl p-5 shadow-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200/80 dark:border-red-800/70 flex items-center justify-center text-red-700 dark:text-red-300 shrink-0">
+                <CalendarClock className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-titanium-900 dark:text-titanium-50">
+                  {t('expiryAlertWatchlist')}
+                </h3>
+                <p className="text-[11px] text-titanium-500 dark:text-titanium-400">
+                  {lang === 'my'
+                    ? `သတိပေးချိန် ${alertDays} ရက်အတွင်း နှင့် သက်တမ်းကုန်ပြီး ပစ္စည်းများ`
+                    : `Items expired or expiring within ${alertDays} days`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {expiryAlertsSummary.expiredCount > 0 && (
+                <span className="px-2 py-0.5 text-[11px] font-mono-num font-semibold rounded-md bg-red-100 text-red-700 border border-red-200 dark:bg-red-950/70 dark:text-red-300 dark:border-red-800/70">
+                  {t('expiryExpired')}: {expiryAlertsSummary.expiredCount}
+                </span>
+              )}
+              {expiryAlertsSummary.expiringCount > 0 && (
+                <span className="px-2 py-0.5 text-[11px] font-mono-num font-semibold rounded-md bg-amber-100 text-amber-800 border border-amber-200 dark:bg-amber-950/70 dark:text-amber-300 dark:border-amber-800/70">
+                  {t('expiryExpiringSoon')}: {expiryAlertsSummary.expiringCount}
+                </span>
+              )}
+              {effectivePermissions.viewProducts && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('products')}
+                  className="text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline whitespace-nowrap"
+                >
+                  {t('viewAll')}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {expiryAlertsSummary.items.length === 0 ? (
+            <div className="text-sm text-titanium-500 dark:text-titanium-400 py-4 text-center">
+              {t('noExpiryAlerts')}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {expiryAlertsSummary.items.slice(0, 6).map((item) => {
+                const expStatus = getExpiryStatus(item.expiryDate, alertDays);
+                const daysLeft = getDaysUntilExpiry(item.expiryDate);
+                return (
+                  <div
+                    key={item.id}
+                    className="p-3 rounded-lg border border-titanium-200 dark:border-titanium-800 bg-titanium-50/60 dark:bg-titanium-950/50 flex items-center justify-between gap-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-titanium-900 dark:text-titanium-50 truncate">
+                        {item.name}
+                      </div>
+                      <div className="text-[11px] font-mono-num text-titanium-500 dark:text-titanium-400 truncate">
+                        {item.sku} · {item.stock} {item.unit}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 space-y-1">
+                      <div className="text-xs font-mono-num font-semibold text-titanium-800 dark:text-titanium-200">
+                        {item.expiryDate}
+                      </div>
+                      <span
+                        className={`inline-block px-1.5 py-0.5 text-[10px] font-mono-num font-semibold rounded border ${getExpiryBadgeClasses(
+                          expStatus
+                        )}`}
+                      >
+                        {formatExpiryCountdown(daysLeft, lang)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Monthly Best-Selling Products Card */}
+      <section
+        aria-label={t('monthlyBestSellers')}
+        className="bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl shadow-xs overflow-hidden"
+      >
+        <div className="px-5 py-3.5 border-b border-titanium-200/80 dark:border-titanium-800 bg-titanium-50/60 dark:bg-titanium-950/50 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200/80 dark:border-amber-800/70 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
+              <Award className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-titanium-900 dark:text-titanium-50 truncate">
+                {t('monthlyBestSellers')}
+              </h3>
+              <p className="text-xs text-titanium-500 dark:text-titanium-400 truncate">
+                {formatYearMonthLabel(bestSellerMonth, lang)} ·{' '}
+                <span className="font-mono-num">
+                  {bestSellersSummary.totalUnitsSold.toLocaleString('en-US')}
+                </span>{' '}
+                {lang === 'my' ? 'ခု ရောင်းရ' : 'units sold'} ·{' '}
+                <span className="font-mono-num">{bestSellersSummary.distinctProductsCount}</span>{' '}
+                {t('items')}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Month Picker with Prev/Next */}
+            <div className="inline-flex items-center gap-1 bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg p-0.5">
+              <button
+                type="button"
+                onClick={() => setBestSellerMonth((m) => shiftYearMonth(m, -1))}
+                aria-label={lang === 'my' ? 'ပြီးခဲ့သောလ' : 'Previous month'}
+                className="p-1.5 text-titanium-600 dark:text-titanium-300 hover:bg-titanium-100 dark:hover:bg-titanium-800 rounded-md transition-colors"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <input
+                type="month"
+                value={bestSellerMonth}
+                onChange={(e) => {
+                  if (e.target.value) setBestSellerMonth(e.target.value);
+                }}
+                aria-label={t('filterByMonth')}
+                className="px-1.5 py-1 text-xs font-mono-num bg-transparent text-titanium-900 dark:text-titanium-100 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setBestSellerMonth((m) => shiftYearMonth(m, 1))}
+                aria-label={lang === 'my' ? 'နောက်လ' : 'Next month'}
+                className="p-1.5 text-titanium-600 dark:text-titanium-300 hover:bg-titanium-100 dark:hover:bg-titanium-800 rounded-md transition-colors"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {bestSellerMonth !== currentMonthISO && (
+              <button
+                type="button"
+                onClick={() => setBestSellerMonth(currentMonthISO)}
+                className="px-2.5 py-1.5 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 bg-burgundy-50 hover:bg-burgundy-100 dark:bg-burgundy-950/60 dark:hover:bg-burgundy-900/60 border border-burgundy-200/70 dark:border-burgundy-800/70 rounded-lg whitespace-nowrap transition-colors"
+              >
+                {t('thisMonthLabel')}
+              </button>
+            )}
+
+            {/* Sort Toggle */}
+            <div className="inline-flex items-center gap-0.5 p-0.5 bg-titanium-200/70 dark:bg-titanium-800 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setBestSellerSort('qty')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  bestSellerSort === 'qty'
+                    ? 'bg-white dark:bg-titanium-900 text-burgundy-800 dark:text-burgundy-200 shadow-xs font-semibold'
+                    : 'text-titanium-600 dark:text-titanium-400 hover:text-titanium-900 dark:hover:text-titanium-100'
+                }`}
+              >
+                {t('sortByQty')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setBestSellerSort('revenue')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  bestSellerSort === 'revenue'
+                    ? 'bg-white dark:bg-titanium-900 text-burgundy-800 dark:text-burgundy-200 shadow-xs font-semibold'
+                    : 'text-titanium-600 dark:text-titanium-400 hover:text-titanium-900 dark:hover:text-titanium-100'
+                }`}
+              >
+                {t('sortByRevenue')}
+              </button>
+            </div>
+
+            {effectivePermissions.viewReports && onOpenBestSellers && (
+              <button
+                type="button"
+                onClick={() => onOpenBestSellers(bestSellerMonth)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline whitespace-nowrap ml-1"
+              >
+                {t('viewFullRanking')}
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {bestSellersSummary.items.length === 0 ? (
+          <div className="px-5 py-10 text-center text-sm text-titanium-500 dark:text-titanium-400">
+            {t('noBestSellersForMonth')}
+          </div>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-titanium-50/80 dark:bg-titanium-950/60 text-xs text-titanium-500 dark:text-titanium-400 border-b border-titanium-200 dark:border-titanium-800">
+                  <tr>
+                    <th className="px-5 py-2.5 font-medium w-14 text-center">#</th>
+                    <th className="px-4 py-2.5 font-medium">{t('productName')}</th>
+                    <th className="px-4 py-2.5 font-medium text-right">{t('unitsSold')}</th>
+                    <th className="px-4 py-2.5 font-medium w-36 hidden md:table-cell">{t('salesShare')}</th>
+                    <th className="px-4 py-2.5 font-medium text-right">{t('revenue')}</th>
+                    {canViewCostProfit && (
+                      <th className="px-5 py-2.5 font-medium text-right">{t('profit')}</th>
+                    )}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-titanium-100 dark:divide-titanium-800">
+                  {visibleBestSellers.map((item) => {
+                    const share =
+                      bestSellerSort === 'qty'
+                        ? item.qtySharePercent
+                        : item.revenueSharePercent;
+                    const rankClass =
+                      item.rank === 1
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border-amber-300/80 dark:border-amber-700'
+                        : item.rank === 2
+                        ? 'bg-titanium-200/80 text-titanium-800 dark:bg-titanium-800 dark:text-titanium-200 border-titanium-300 dark:border-titanium-700'
+                        : item.rank === 3
+                        ? 'bg-orange-100 text-orange-800 dark:bg-orange-950/70 dark:text-orange-300 border-orange-300/80 dark:border-orange-700'
+                        : 'bg-titanium-50 text-titanium-600 dark:bg-titanium-900 dark:text-titanium-400 border-titanium-200 dark:border-titanium-800';
+                    return (
+                      <tr
+                        key={`${item.productId}-${item.sku}`}
+                        className="hover:bg-titanium-50/70 dark:hover:bg-titanium-800/40 transition-colors"
+                      >
+                        <td className="px-5 py-3 text-center">
+                          <span
+                            className={`inline-flex items-center justify-center w-6 h-6 rounded-md border text-xs font-mono-num font-bold ${rankClass}`}
+                          >
+                            {item.rank}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 min-w-[180px]">
+                          <div className="font-medium text-titanium-900 dark:text-titanium-50 truncate max-w-xs">
+                            {item.name}
+                          </div>
+                          <div className="text-xs text-titanium-500 dark:text-titanium-400 font-mono-num">
+                            {item.sku} · {item.category}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="font-mono-num font-bold text-burgundy-800 dark:text-burgundy-200">
+                            {item.qtySold.toLocaleString('en-US')} {item.unit}
+                          </div>
+                          <div className="text-[11px] font-mono-num text-titanium-500 dark:text-titanium-400">
+                            {item.orderCount} {t('orders')}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 hidden md:table-cell">
+                          <div className="flex items-center gap-2">
+                            <div className="flex-1 h-2 bg-titanium-100 dark:bg-titanium-800 rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-burgundy-600 dark:bg-burgundy-400 rounded-full transition-all"
+                                style={{ width: `${Math.min(100, Math.max(4, share))}%` }}
+                              />
+                            </div>
+                            <span className="text-xs font-mono-num text-titanium-600 dark:text-titanium-300 w-11 text-right">
+                              {share}%
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono-num font-semibold text-titanium-900 dark:text-titanium-50 whitespace-nowrap">
+                          {formatMMK(item.revenue)}
+                        </td>
+                        {canViewCostProfit && (
+                          <td
+                            className={`px-5 py-3 text-right font-mono-num font-semibold whitespace-nowrap ${
+                              item.profit >= 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-red-700 dark:text-red-400'
+                            }`}
+                          >
+                            {item.profit >= 0 ? '+' : ''}
+                            {formatMMK(item.profit)}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {bestSellersSummary.items.length > 5 && (
+              <div className="px-5 py-2.5 border-t border-titanium-100 dark:border-titanium-800 bg-titanium-50/50 dark:bg-titanium-950/40 flex items-center justify-between gap-3">
+                <span className="text-xs text-titanium-500 dark:text-titanium-400 font-mono-num">
+                  {visibleBestSellers.length} / {bestSellersSummary.items.length} {t('items')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAllBestSellers((prev) => !prev)}
+                  className="text-xs font-semibold text-burgundy-700 dark:text-burgundy-300 hover:underline"
+                >
+                  {showAllBestSellers
+                    ? lang === 'my'
+                      ? 'ထိပ်တန်း (၅) ခုသာ ပြမည်'
+                      : 'Show Top 5'
+                    : lang === 'my'
+                    ? `ထိပ်တန်း (${Math.min(20, bestSellersSummary.items.length)}) ခုအထိ ချဲ့ကြည့်မည်`
+                    : `Show Top ${Math.min(20, bestSellersSummary.items.length)}`}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </section>
 
       {/* Recent Sales Table */}
       <div className="bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl overflow-hidden shadow-xs">

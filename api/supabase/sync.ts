@@ -116,7 +116,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     }
 
     if (shop) {
-      const { error } = await supabase.from('pos_shops').upsert({
+      const baseShopRow = {
         owner_id: ownerId,
         shop_name: shop.shopName,
         shop_subtitle: shop.shopSubtitle || '',
@@ -127,7 +127,16 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         default_margin_percent: Number(shop.defaultMarginPercent || 20),
         telegram_enabled: Boolean(shop.telegramEnabled),
         updated_at: new Date().toISOString(),
+      };
+      let { error } = await supabase.from('pos_shops').upsert({
+        ...baseShopRow,
+        enable_expiry_tracking: shop.enableExpiryTracking !== false,
+        expiry_alert_days: Math.min(3650, Math.max(1, Math.round(Number(shop.expiryAlertDays ?? 30) || 30))),
       });
+      if (error && /enable_expiry_tracking|expiry_alert_days|PGRST204/i.test(error.message)) {
+        const retry = await supabase.from('pos_shops').upsert(baseShopRow);
+        error = retry.error;
+      }
       if (error) throw new Error(`pos_shops: ${error.message}`);
     }
 
@@ -140,7 +149,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       for (let i = 0; i < rows.length; i += chunkSize) {
         const chunk = rows.slice(i, i + chunkSize);
         let { error } = await supabase.from(table).upsert(chunk);
-        if (error && fallbackRows && /image_url|PGRST204/i.test(error.message)) {
+        if (error && fallbackRows && /purchase_date|expiry_date|image_url|PGRST204/i.test(error.message)) {
           const retry = await supabase.from(table).upsert(fallbackRows.slice(i, i + chunkSize));
           error = retry.error;
         }
@@ -163,11 +172,13 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         min_stock: Number(p.minStock || 5),
         updated_at: new Date().toISOString(),
       }));
-      const rowsWithImg = baseRows.map((row, idx) => ({
+      const rowsWithExtras = baseRows.map((row, idx) => ({
         ...row,
         image_url: typeof products[idx]?.imageUrl === 'string' ? products[idx].imageUrl : '',
+        purchase_date: typeof products[idx]?.purchaseDate === 'string' ? products[idx].purchaseDate : '',
+        expiry_date: typeof products[idx]?.expiryDate === 'string' ? products[idx].expiryDate : '',
       }));
-      await upsertChunks('pos_products', rowsWithImg, 25, baseRows);
+      await upsertChunks('pos_products', rowsWithExtras, 25, baseRows);
     }
 
     if (Array.isArray(sales) && sales.length > 0) {

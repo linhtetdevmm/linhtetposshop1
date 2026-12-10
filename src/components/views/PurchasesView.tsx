@@ -4,6 +4,7 @@ import type { Purchase, PurchaseItem } from '../../types/pos';
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
 import { formatMMK, getTodayISO } from '../../lib/format';
+import { isExpiryTrackingEnabled } from '../../lib/expiryAlerts';
 import {
   DateFilterBar,
   createDefaultDateFilter,
@@ -26,6 +27,7 @@ function isWholesalePurchase(pur: Purchase): boolean {
 
 export const PurchasesView: React.FC = () => {
   const {
+    shop,
     purchases,
     products,
     lang,
@@ -36,6 +38,7 @@ export const PurchasesView: React.FC = () => {
   } = usePos();
   const t = useT(lang);
 
+  const trackingEnabled = isExpiryTrackingEnabled(shop);
   const canViewCostProfit = effectivePermissions.viewCostAndProfit;
   const canDeleteRecords = effectivePermissions.deleteRecords;
 
@@ -66,6 +69,7 @@ export const PurchasesView: React.FC = () => {
   const [unitsPerPack, setUnitsPerPack] = useState('12');
   const [packCost, setPackCost] = useState('');
   const [wholesaleDiscount, setWholesaleDiscount] = useState('0');
+  const [itemExpiryDate, setItemExpiryDate] = useState('');
 
   const selectedProduct = useMemo(
     () => products.find((x) => x.id === selectedProdId) ?? null,
@@ -100,6 +104,7 @@ export const PurchasesView: React.FC = () => {
     setUnitsPerPack('12');
     setPackCost('');
     setWholesaleDiscount('0');
+    setItemExpiryDate('');
     setModalOpen(true);
   };
 
@@ -129,6 +134,7 @@ export const PurchasesView: React.FC = () => {
     setUnitsPerPack('12');
     setPackCost('');
     setWholesaleDiscount('0');
+    setItemExpiryDate('');
     setModalOpen(true);
   };
 
@@ -156,6 +162,7 @@ export const PurchasesView: React.FC = () => {
   const addLine = () => {
     const p = selectedProduct;
     if (!p) return;
+    const cleanExp = itemExpiryDate.trim();
 
     if (purchaseMode === 'wholesale') {
       const packs = Math.max(1, Number(packCount) || 1);
@@ -180,6 +187,7 @@ export const PurchasesView: React.FC = () => {
           unitsPerPack: upp,
           packCost: pCost,
           wholesaleDiscount: disc > 0 ? disc : undefined,
+          ...(cleanExp ? { expiryDate: cleanExp } : {}),
         },
       ]);
       setSelectedProdId('');
@@ -187,6 +195,7 @@ export const PurchasesView: React.FC = () => {
       setPackCost('');
       setWholesaleDiscount('0');
       setCostPrice('');
+      setItemExpiryDate('');
     } else {
       const q = Math.max(1, Number(qty) || 1);
       const c = Math.max(0, Number(costPrice) || p.costPrice);
@@ -200,12 +209,21 @@ export const PurchasesView: React.FC = () => {
           costPrice: c,
           lineTotal: q * c,
           purchaseMode: 'retail',
+          ...(cleanExp ? { expiryDate: cleanExp } : {}),
         },
       ]);
       setSelectedProdId('');
       setQty('10');
       setCostPrice('');
+      setItemExpiryDate('');
     }
+  };
+
+  const updateLineExpiry = (idx: number, nextExpiry: string) => {
+    const trimmed = nextExpiry.trim();
+    setItems((prev) =>
+      prev.map((it, i) => (i === idx ? { ...it, expiryDate: trimmed || undefined } : it))
+    );
   };
 
   const updateRetailLine = (idx: number, nextQty: number, nextCost: number) => {
@@ -518,6 +536,13 @@ export const PurchasesView: React.FC = () => {
                         {wholesale && totalPacks > 0
                           ? ` · ${totalPacks} ${lang === 'my' ? 'ဖာ' : 'packs'} (${totalQty} ${lang === 'my' ? 'ခု' : 'units'})`
                           : ` · ${totalQty} ${lang === 'my' ? 'ခု' : 'units'}`}
+                        {pur.items.some((it) => Boolean(it.expiryDate))
+                          ? ` · EXP: ${pur.items
+                              .filter((it) => it.expiryDate)
+                              .map((it) => it.expiryDate)
+                              .slice(0, 2)
+                              .join(', ')}`
+                          : ''}
                         {pur.note ? ` · ${pur.note}` : ''}
                       </div>
                     </td>
@@ -714,60 +739,80 @@ export const PurchasesView: React.FC = () => {
               {/* Add Item Builder */}
               <div className="bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-800 rounded-lg p-3.5 space-y-3">
                 {purchaseMode === 'retail' ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                    <div className={canViewCostProfit ? 'sm:col-span-5' : 'sm:col-span-7'}>
-                      <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
-                        {t('productName')}
-                      </label>
-                      <select
-                        value={selectedProdId}
-                        onChange={(e) => handleSelectProduct(e.target.value)}
-                        className="w-full px-3 py-2 text-sm bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-                      >
-                        <option value="">-- Select --</option>
-                        {products.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.sku} · {p.name} ({p.stock} {p.unit})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className={canViewCostProfit ? 'sm:col-span-2' : 'sm:col-span-3'}>
-                      <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
-                        {t('qtyCol')}
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={qty}
-                        onChange={(e) => setQty(e.target.value)}
-                        className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-                      />
-                    </div>
-                    {canViewCostProfit && (
-                      <div className="sm:col-span-3">
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                      <div className={canViewCostProfit ? 'sm:col-span-5' : 'sm:col-span-7'}>
                         <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
-                          {t('costPrice')}
+                          {t('productName')}
+                        </label>
+                        <select
+                          value={selectedProdId}
+                          onChange={(e) => handleSelectProduct(e.target.value)}
+                          className="w-full px-3 py-2 text-sm bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                        >
+                          <option value="">-- Select --</option>
+                          {products.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.sku} · {p.name} ({p.stock} {p.unit})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className={canViewCostProfit ? 'sm:col-span-2' : 'sm:col-span-3'}>
+                        <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
+                          {t('qtyCol')}
                         </label>
                         <input
                           type="number"
-                          min={0}
-                          value={costPrice}
-                          onChange={(e) => setCostPrice(e.target.value)}
+                          min={1}
+                          value={qty}
+                          onChange={(e) => setQty(e.target.value)}
                           className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
                         />
                       </div>
-                    )}
-                    <div className="sm:col-span-2">
-                      <button
-                        type="button"
-                        onClick={addLine}
-                        disabled={!selectedProdId}
-                        className="w-full py-2 px-3 text-xs font-semibold text-white bg-titanium-800 dark:bg-burgundy-600 hover:bg-titanium-900 dark:hover:bg-burgundy-500 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
-                      >
-                        {t('addItem')}
-                      </button>
+                      {canViewCostProfit && (
+                        <div className="sm:col-span-3">
+                          <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
+                            {t('costPrice')}
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={costPrice}
+                            onChange={(e) => setCostPrice(e.target.value)}
+                            className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                          />
+                        </div>
+                      )}
+                      <div className="sm:col-span-2">
+                        <button
+                          type="button"
+                          onClick={addLine}
+                          disabled={!selectedProdId}
+                          className="w-full py-2 px-3 text-xs font-semibold text-white bg-titanium-800 dark:bg-burgundy-600 hover:bg-titanium-900 dark:hover:bg-burgundy-500 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap"
+                        >
+                          {t('addItem')}
+                        </button>
+                      </div>
                     </div>
+                    {trackingEnabled && (
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <label className="text-xs text-titanium-500 dark:text-titanium-400 whitespace-nowrap">
+                          {t('expiryDate')}:
+                        </label>
+                        <input
+                          type="date"
+                          value={itemExpiryDate}
+                          onChange={(e) => setItemExpiryDate(e.target.value)}
+                          className="px-2.5 py-1.5 text-xs font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                        />
+                        {selectedProduct?.expiryDate && (
+                          <span className="text-[11px] font-mono-num text-titanium-500 dark:text-titanium-400">
+                            ({lang === 'my' ? 'လက်ရှိသက်တမ်း:' : 'Current EXP:'} {selectedProduct.expiryDate})
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   /* Wholesale Pack / Carton Builder */
@@ -881,6 +926,25 @@ export const PurchasesView: React.FC = () => {
                         </button>
                       </div>
                     </div>
+
+                    {trackingEnabled && (
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <label className="text-xs text-titanium-500 dark:text-titanium-400 whitespace-nowrap">
+                          {t('expiryDate')}:
+                        </label>
+                        <input
+                          type="date"
+                          value={itemExpiryDate}
+                          onChange={(e) => setItemExpiryDate(e.target.value)}
+                          className="px-2.5 py-1.5 text-xs font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                        />
+                        {selectedProduct?.expiryDate && (
+                          <span className="text-[11px] font-mono-num text-titanium-500 dark:text-titanium-400">
+                            ({lang === 'my' ? 'လက်ရှိသက်တမ်း:' : 'Current EXP:'} {selectedProduct.expiryDate})
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     {selectedProduct && (
                       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-800 rounded-lg text-xs">
@@ -1031,6 +1095,15 @@ export const PurchasesView: React.FC = () => {
                               <span className="font-semibold w-24 text-right">
                                 {formatMMK(it.lineTotal)}
                               </span>
+                            )}
+                            {trackingEnabled && (
+                              <input
+                                type="date"
+                                value={it.expiryDate || ''}
+                                onChange={(e) => updateLineExpiry(idx, e.target.value)}
+                                title={t('expiryDate')}
+                                className="px-1.5 py-1 text-[11px] bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded"
+                              />
                             )}
                             <button
                               type="button"

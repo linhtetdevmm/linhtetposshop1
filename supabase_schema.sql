@@ -16,11 +16,15 @@ CREATE TABLE IF NOT EXISTS pos_shops (
   telegram_bot_token TEXT DEFAULT '',
   telegram_chat_id TEXT DEFAULT '',
   admin_pin_hash TEXT DEFAULT '',
+  enable_expiry_tracking BOOLEAN DEFAULT TRUE,
+  expiry_alert_days INTEGER DEFAULT 30,
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 ALTER TABLE pos_shops ADD COLUMN IF NOT EXISTS telegram_bot_token TEXT DEFAULT '';
 ALTER TABLE pos_shops ADD COLUMN IF NOT EXISTS telegram_chat_id TEXT DEFAULT '';
 ALTER TABLE pos_shops ADD COLUMN IF NOT EXISTS admin_pin_hash TEXT DEFAULT '';
+ALTER TABLE pos_shops ADD COLUMN IF NOT EXISTS enable_expiry_tracking BOOLEAN DEFAULT TRUE;
+ALTER TABLE pos_shops ADD COLUMN IF NOT EXISTS expiry_alert_days INTEGER DEFAULT 30;
 
 CREATE TABLE IF NOT EXISTS pos_products (
   id TEXT PRIMARY KEY,
@@ -35,9 +39,13 @@ CREATE TABLE IF NOT EXISTS pos_products (
   stock NUMERIC NOT NULL DEFAULT 0,
   min_stock NUMERIC NOT NULL DEFAULT 5,
   image_url TEXT DEFAULT '',
+  purchase_date TEXT DEFAULT '',
+  expiry_date TEXT DEFAULT '',
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS image_url TEXT DEFAULT '';
+ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS purchase_date TEXT DEFAULT '';
+ALTER TABLE pos_products ADD COLUMN IF NOT EXISTS expiry_date TEXT DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS pos_sales (
   id TEXT PRIMARY KEY,

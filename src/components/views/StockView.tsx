@@ -1,11 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Package, Pencil, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { Package, Pencil, RotateCcw, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import type { Product, StockLog } from '../../types/pos';
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
-import { calculateMarginPercent, calculateSellPrice, formatMMK } from '../../lib/format';
+import { calculateMarginPercent, calculateSellPrice, formatMMK, getTodayISO } from '../../lib/format';
 import { sanitizeProductImageUrl } from '../../lib/imageUtils';
 import { ProductImagePicker } from '../ProductImagePicker';
+import {
+  addMonthsISO,
+  filterAndSortProductsByDates,
+  formatExpiryCountdown,
+  getDaysUntilExpiry,
+  getExpiryBadgeClasses,
+  getExpiryStatus,
+  getShopExpiryAlertDays,
+  isExpiryTrackingEnabled,
+  type ExpiryFilterOption,
+  type ProductDateSortOption,
+} from '../../lib/expiryAlerts';
 import {
   getEffectiveStockThreshold,
   getLowStockProducts,
@@ -30,6 +42,7 @@ export const StockView: React.FC<StockViewProps> = ({
   initialLowOnlyKey = 0,
 }) => {
   const {
+    shop,
     products,
     stockLogs,
     lang,
@@ -42,6 +55,9 @@ export const StockView: React.FC<StockViewProps> = ({
   } = usePos();
   const t = useT(lang);
 
+  const trackingEnabled = isExpiryTrackingEnabled(shop);
+  const alertDays = getShopExpiryAlertDays(shop);
+
   const canViewCostProfit = effectivePermissions.viewCostAndProfit;
   const canAdjustStock = effectivePermissions.adjustStock;
   const canManageProducts = effectivePermissions.manageProducts;
@@ -51,6 +67,9 @@ export const StockView: React.FC<StockViewProps> = ({
   const showLogActions = canAdjustStock || canDeleteRecords;
 
   const [lowOnly, setLowOnly] = useState(initialLowOnlyKey > 0);
+  const [expiryFilter, setExpiryFilter] = useState<ExpiryFilterOption>('all');
+  const [expiryBefore, setExpiryBefore] = useState('');
+  const [dateSort, setDateSort] = useState<ProductDateSortOption>('default');
   const [logDateFilter, setLogDateFilter] = useState<DateFilterValue>(() =>
     createDefaultDateFilter('all')
   );
@@ -87,6 +106,8 @@ export const StockView: React.FC<StockViewProps> = ({
   const [epSell, setEpSell] = useState('0');
   const [epStock, setEpStock] = useState('0');
   const [epMinStock, setEpMinStock] = useState('0');
+  const [epPurchaseDate, setEpPurchaseDate] = useState('');
+  const [epExpiryDate, setEpExpiryDate] = useState('');
   const [epImageUrl, setEpImageUrl] = useState('');
 
   // Stock Log Edit modal
@@ -120,10 +141,15 @@ export const StockView: React.FC<StockViewProps> = ({
     [products, customThreshold]
   );
 
-  const displayedProducts = useMemo(
-    () => (lowOnly ? lowStockList : products),
-    [products, lowStockList, lowOnly]
-  );
+  const displayedProducts = useMemo(() => {
+    const base = lowOnly ? lowStockList : products;
+    return filterAndSortProductsByDates(base, {
+      expiryStatus: expiryFilter,
+      expiryBefore,
+      sortBy: dateSort,
+      alertDays,
+    });
+  }, [products, lowStockList, lowOnly, expiryFilter, expiryBefore, dateSort, alertDays]);
 
   const filteredStockLogs = useMemo(
     () => stockLogs.filter((log) => matchesDateFilter(log.date, logDateFilter)),
@@ -141,6 +167,8 @@ export const StockView: React.FC<StockViewProps> = ({
     setEpSell(String(p.sellPrice));
     setEpStock(String(p.stock));
     setEpMinStock(String(p.minStock));
+    setEpPurchaseDate(p.purchaseDate || '');
+    setEpExpiryDate(p.expiryDate || '');
     setEpImageUrl(p.imageUrl || '');
   };
 
@@ -158,6 +186,8 @@ export const StockView: React.FC<StockViewProps> = ({
         sellPrice: Number(epSell) || 0,
         stock: Number(epStock) || 0,
         minStock: Number(epMinStock) || 0,
+        purchaseDate: epPurchaseDate.trim(),
+        expiryDate: epExpiryDate.trim(),
         imageUrl: sanitizeProductImageUrl(epImageUrl),
       },
       editProd.id
@@ -299,12 +329,67 @@ export const StockView: React.FC<StockViewProps> = ({
           </div>
         </div>
 
+        {(trackingEnabled || expiryFilter !== 'all' || expiryBefore !== '' || dateSort !== 'default') && (
+          <div className="px-5 py-2.5 bg-titanium-50/70 dark:bg-titanium-950/50 border-b border-titanium-200 dark:border-titanium-800 flex flex-wrap items-center gap-2.5">
+            <select
+              value={expiryFilter}
+              onChange={(e) => setExpiryFilter(e.target.value as ExpiryFilterOption)}
+              aria-label={t('expiryStatusLabel')}
+              className="px-2.5 py-1.5 text-xs bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-md focus:outline-none focus:border-burgundy-600"
+            >
+              <option value="all">{t('expiryAll')}</option>
+              <option value="expired">{t('expiryExpired')}</option>
+              <option value="expiring_soon">{t('expiryExpiringSoon')}</option>
+              <option value="valid">{t('expiryValid')}</option>
+              <option value="has_expiry">{t('expiryHasDate')}</option>
+              <option value="no_expiry">{t('expiryNoDate')}</option>
+            </select>
+            <div className="inline-flex items-center gap-1.5 text-xs text-titanium-500 dark:text-titanium-400">
+              <span>{t('filterExpiryBefore')}:</span>
+              <input
+                type="date"
+                value={expiryBefore}
+                onChange={(e) => setExpiryBefore(e.target.value)}
+                className="px-2 py-1 text-xs font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-md focus:outline-none focus:border-burgundy-600"
+              />
+            </div>
+            <select
+              value={dateSort}
+              onChange={(e) => setDateSort(e.target.value as ProductDateSortOption)}
+              className="px-2.5 py-1.5 text-xs bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-md focus:outline-none focus:border-burgundy-600"
+            >
+              <option value="default">{t('sortDefault')}</option>
+              <option value="expiry_asc">{t('sortExpiryAsc')}</option>
+              <option value="purchase_desc">{t('sortPurchaseDesc')}</option>
+            </select>
+            {(expiryFilter !== 'all' || expiryBefore !== '' || dateSort !== 'default') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setExpiryFilter('all');
+                  setExpiryBefore('');
+                  setDateSort('default');
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-titanium-600 dark:text-titanium-300 bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-md hover:bg-titanium-100 dark:hover:bg-titanium-800"
+              >
+                <RotateCcw className="w-3 h-3" />
+                {lang === 'my' ? 'ရှင်း' : 'Reset'}
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <thead className="bg-titanium-50 dark:bg-titanium-950/60 text-xs text-titanium-500 dark:text-titanium-400 border-b border-titanium-200 dark:border-titanium-800">
               <tr>
                 <th className="px-5 py-3 font-medium">{t('sku')}</th>
                 <th className="px-4 py-3 font-medium">{t('productName')}</th>
+                {trackingEnabled && (
+                  <th className="px-4 py-3 font-medium whitespace-nowrap">
+                    {t('purchaseDate')} / {t('expiryDate')}
+                  </th>
+                )}
                 <th className="px-4 py-3 font-medium text-right">{t('stock')}</th>
                 <th className="px-4 py-3 font-medium text-right">{t('minStock')}</th>
                 {canViewCostProfit && (
@@ -362,6 +447,39 @@ export const StockView: React.FC<StockViewProps> = ({
                         )}
                       </div>
                     </td>
+                    {trackingEnabled && (
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        {!p.purchaseDate && !p.expiryDate ? (
+                          <span className="text-xs text-titanium-400 dark:text-titanium-600">-</span>
+                        ) : (
+                          <div className="space-y-0.5">
+                            {p.purchaseDate && (
+                              <div className="text-[11px] font-mono-num text-titanium-500 dark:text-titanium-400">
+                                PUR: {p.purchaseDate}
+                              </div>
+                            )}
+                            {p.expiryDate && (() => {
+                              const expStatus = getExpiryStatus(p.expiryDate, alertDays);
+                              const daysLeft = getDaysUntilExpiry(p.expiryDate);
+                              return (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs font-mono-num font-medium text-titanium-800 dark:text-titanium-200">
+                                    EXP: {p.expiryDate}
+                                  </span>
+                                  <span
+                                    className={`px-1.5 py-0.5 text-[10px] font-mono-num font-semibold rounded border ${getExpiryBadgeClasses(
+                                      expStatus
+                                    )}`}
+                                  >
+                                    {formatExpiryCountdown(daysLeft, lang)}
+                                  </span>
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        )}
+                      </td>
+                    )}
                     <td
                       className={`px-4 py-3 text-right font-mono-num font-bold ${
                         p.stock <= 0
@@ -754,6 +872,63 @@ export const StockView: React.FC<StockViewProps> = ({
                   />
                 </div>
               </div>
+              {trackingEnabled && (
+                <div className="bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-800 rounded-lg p-3 space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
+                        {t('purchaseDate')}
+                      </label>
+                      <input
+                        type="date"
+                        value={epPurchaseDate}
+                        onChange={(e) => setEpPurchaseDate(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
+                        {t('expiryDate')}
+                      </label>
+                      <input
+                        type="date"
+                        value={epExpiryDate}
+                        onChange={(e) => setEpExpiryDate(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono-num bg-white dark:bg-titanium-900 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { label: '+6M', months: 6 },
+                      { label: '+1Y', months: 12 },
+                      { label: '+2Y', months: 24 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() =>
+                          setEpExpiryDate(
+                            addMonthsISO(epPurchaseDate || getTodayISO(), preset.months)
+                          )
+                        }
+                        className="px-2 py-1 text-[11px] font-mono-num font-semibold rounded border border-titanium-200 dark:border-titanium-700 bg-white dark:bg-titanium-900 text-titanium-700 dark:text-titanium-300 hover:bg-titanium-100 dark:hover:bg-titanium-800"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                    {epExpiryDate && (
+                      <button
+                        type="button"
+                        onClick={() => setEpExpiryDate('')}
+                        className="px-2 py-1 text-[11px] font-medium rounded border border-titanium-200 dark:border-titanium-700 text-titanium-500 hover:text-red-600 dark:hover:text-red-400"
+                      >
+                        {lang === 'my' ? 'ဖျက်' : 'Clear'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
             <div className="flex justify-end gap-2 px-5 py-3.5 border-t border-titanium-200 dark:border-titanium-800">
               <button
