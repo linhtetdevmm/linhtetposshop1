@@ -766,8 +766,20 @@ async function startServer() {
       });
     }
 
-    const { action, ownerId, shop, products, sales, purchases, stockLogs, debts, expenses, deliveries } =
-      req.body || {};
+    const {
+      action,
+      ownerId,
+      table,
+      id: recordId,
+      shop,
+      products,
+      sales,
+      purchases,
+      stockLogs,
+      debts,
+      expenses,
+      deliveries,
+    } = req.body || {};
 
     if (!ownerId || typeof ownerId !== 'string') {
       return res.status(400).json({ ok: false, error: 'ownerId is required for Supabase sync.' });
@@ -793,6 +805,32 @@ async function startServer() {
       const isOwnerShop = ownerId === caller.id || ownerId.startsWith(`${caller.id}__br_`);
       if (!isOwnerShop && !isAdminCaller) {
         return res.status(403).json({ ok: false, error: 'Access denied for this shop.' });
+      }
+
+      if (action === 'delete_record') {
+        const allowedTables = new Set([
+          'pos_products',
+          'pos_sales',
+          'pos_purchases',
+          'pos_stock_logs',
+          'pos_debts',
+          'pos_expenses',
+          'pos_deliveries',
+          'pos_staff',
+        ]);
+        if (typeof table !== 'string' || !allowedTables.has(table)) {
+          return res.status(400).json({ ok: false, error: 'Invalid target table.' });
+        }
+        if (typeof recordId !== 'string' || !recordId.trim()) {
+          return res.status(400).json({ ok: false, error: 'Record id is required.' });
+        }
+        const { error: delErr } = await supabase
+          .from(table)
+          .delete()
+          .eq('owner_id', ownerId)
+          .eq('id', recordId.trim());
+        if (delErr) throw new Error(`${table}: ${delErr.message}`);
+        return res.json({ ok: true });
       }
 
       if (action === 'delete_branch') {

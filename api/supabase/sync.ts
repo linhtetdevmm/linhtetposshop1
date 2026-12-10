@@ -57,19 +57,33 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   }
 
   const body = parseBody(req.body);
-  const { action, ownerId, shop, products, sales, purchases, stockLogs, debts, expenses, deliveries } =
-    body as {
-      action?: unknown;
-      ownerId?: unknown;
-      shop?: Record<string, unknown>;
-      products?: Record<string, unknown>[];
-      sales?: Record<string, unknown>[];
-      purchases?: Record<string, unknown>[];
-      stockLogs?: Record<string, unknown>[];
-      debts?: Record<string, unknown>[];
-      expenses?: Record<string, unknown>[];
-      deliveries?: Record<string, unknown>[];
-    };
+  const {
+    action,
+    ownerId,
+    table,
+    id: recordId,
+    shop,
+    products,
+    sales,
+    purchases,
+    stockLogs,
+    debts,
+    expenses,
+    deliveries,
+  } = body as {
+    action?: unknown;
+    ownerId?: unknown;
+    table?: unknown;
+    id?: unknown;
+    shop?: Record<string, unknown>;
+    products?: Record<string, unknown>[];
+    sales?: Record<string, unknown>[];
+    purchases?: Record<string, unknown>[];
+    stockLogs?: Record<string, unknown>[];
+    debts?: Record<string, unknown>[];
+    expenses?: Record<string, unknown>[];
+    deliveries?: Record<string, unknown>[];
+  };
 
   if (!ownerId || typeof ownerId !== 'string') {
     return res.status(400).json({ ok: false, error: 'ownerId is required for Supabase sync.' });
@@ -95,6 +109,32 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     const isOwnerShop = ownerId === caller.id || ownerId.startsWith(`${caller.id}__br_`);
     if (!isOwnerShop && !isAdminCaller) {
       return res.status(403).json({ ok: false, error: 'Access denied for this shop.' });
+    }
+
+    if (action === 'delete_record') {
+      const allowedTables = new Set([
+        'pos_products',
+        'pos_sales',
+        'pos_purchases',
+        'pos_stock_logs',
+        'pos_debts',
+        'pos_expenses',
+        'pos_deliveries',
+        'pos_staff',
+      ]);
+      if (typeof table !== 'string' || !allowedTables.has(table)) {
+        return res.status(400).json({ ok: false, error: 'Invalid target table.' });
+      }
+      if (typeof recordId !== 'string' || !recordId.trim()) {
+        return res.status(400).json({ ok: false, error: 'Record id is required.' });
+      }
+      const { error: delErr } = await supabase
+        .from(table)
+        .delete()
+        .eq('owner_id', ownerId)
+        .eq('id', recordId.trim());
+      if (delErr) throw new Error(`${table}: ${delErr.message}`);
+      return res.status(200).json({ ok: true });
     }
 
     if (action === 'delete_branch') {

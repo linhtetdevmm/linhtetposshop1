@@ -2012,7 +2012,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             q,
             (snapshot) => {
               const list = snapshot.docs.map(
-                (d) => ({ id: d.id, ...d.data() }) as T
+                (d) => ({ ...d.data(), id: d.id }) as T
               );
               if (sortByDateField) {
                 list.sort((a, b) => {
@@ -3511,12 +3511,23 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             showToast(res.error || 'Supabase sale save failed', 'error');
             return newSale;
           }
-          await Promise.all([
-            ...updatedProds.map((p) => upsertSupabaseProduct(uid, p)),
-            ...newLogs.map((l) => upsertSupabaseStockLog(uid, l)),
-            ...(newDebt ? [upsertSupabaseDebt(uid, newDebt)] : []),
+          const [, , debtResults] = await Promise.all([
+            Promise.all(updatedProds.map((p) => upsertSupabaseProduct(uid, p))),
+            Promise.all(newLogs.map((l) => upsertSupabaseStockLog(uid, l))),
+            newDebt
+              ? upsertSupabaseDebt(uid, newDebt)
+              : Promise.resolve<{ ok: boolean; error?: string }>({ ok: true }),
             ...(newDeliv ? [upsertSupabaseDelivery(uid, newDeliv)] : []),
           ]);
+          if (newDebt && !debtResults.ok) {
+            showToast(
+              debtResults.error ||
+                (lang === 'my'
+                  ? 'အကြွေးစာရင်း Auto ထည့်သွင်းမှု မအောင်မြင်ပါ။'
+                  : 'Failed to save auto-created debt record.'),
+              'error'
+            );
+          }
         }
 
         setSales((prev) => [newSale, ...prev]);
@@ -3687,8 +3698,63 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         note: clampString(payload.note, 240),
       };
 
+      const existingSale = sales.find((s) => s.id === id);
+      const remainingDebt =
+        data.paymentMethod === 'credit' || paidAmount < total
+          ? Math.max(0, total - paidAmount)
+          : 0;
+      const linkedDebt = debts.find(
+        (d) =>
+          d.type === 'receivable' &&
+          (d.referenceNo === existingSale?.voucherNo || d.referenceNo === data.voucherNo)
+      );
+      let syncedDebt: Debt | null = null;
+      if (remainingDebt > 0 || linkedDebt) {
+        const nextDebtPaid = Math.min(paidAmount, total);
+        const nextDebtStatus: Debt['status'] =
+          remainingDebt === 0 ? 'settled' : nextDebtPaid > 0 ? 'partial' : 'pending';
+        if (linkedDebt) {
+          syncedDebt = {
+            ...linkedDebt,
+            partyName: data.customerName || linkedDebt.partyName || 'Credit Customer',
+            phone: data.customerPhone || linkedDebt.phone,
+            referenceNo: data.voucherNo,
+            totalAmount: total,
+            paidAmount: nextDebtPaid,
+            remainingAmount: remainingDebt,
+            status: nextDebtStatus,
+          };
+        } else if (remainingDebt > 0) {
+          const due = new Date();
+          due.setDate(due.getDate() + 14);
+          syncedDebt = {
+            id: sanitizeId(generateDocId('debt')),
+            ownerId: uid,
+            type: 'receivable',
+            partyName: data.customerName || 'Credit Customer',
+            phone: data.customerPhone,
+            referenceNo: data.voucherNo,
+            totalAmount: total,
+            paidAmount: nextDebtPaid,
+            remainingAmount: remainingDebt,
+            dueDate: due.toISOString().slice(0, 10),
+            status: nextDebtStatus,
+            note: `Auto-created from POS ${data.voucherNo}`,
+          };
+        }
+      }
+
       if (!user) {
         setSales((prev) => prev.map((s) => (s.id === id ? { ...s, ...data } : s)));
+        if (syncedDebt) {
+          const targetDebt = syncedDebt;
+          setDebts((prev) => {
+            const exists = prev.some((d) => d.id === targetDebt.id);
+            return exists
+              ? prev.map((d) => (d.id === targetDebt.id ? targetDebt : d))
+              : [targetDebt, ...prev];
+          });
+        }
         showToast(lang === 'my' ? 'အရောင်းမှတ်တမ်း ပြင်ဆင်ပြီးပါပြီ။' : 'Sale updated.');
         return;
       }
@@ -3699,22 +3765,78 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
         setSales((prev) => prev.map((s) => (s.id === id ? { ...s, ...data } : s)));
+        if (syncedDebt) {
+          const targetDebt = syncedDebt;
+          const debtRes = await upsertSupabaseDebt(uid, targetDebt);
+          if (!debtRes.ok) {
+            showToast(debtRes.error || 'Failed to sync linked debt record', 'error');
+          } else {
+            setDebts((prev) => {
+              const exists = prev.some((d) => d.id === targetDebt.id);
+              return exists
+                ? prev.map((d) => (d.id === targetDebt.id ? targetDebt : d))
+                : [targetDebt, ...prev];
+            });
+          }
+        }
         showToast(lang === 'my' ? 'အရောင်းမှတ်တမ်း ပြင်ဆင်ပြီးပါပြီ။' : 'Sale updated.');
         return;
       }
 
       const path = `shops/${uid}/sales/${id}`;
+      const fbOwnerUid = getShopOwnerUid(uid);
       try {
         await updateDoc(doc(db, 'shops', uid, 'sales', sanitizeId(id)), {
           ...data,
           updatedAt: serverTimestamp(),
         });
+        if (syncedDebt) {
+          const debtDocId = sanitizeId(syncedDebt.id);
+          if (linkedDebt) {
+            await updateDoc(doc(db, 'shops', uid, 'debts', debtDocId), {
+              partyName: clampString(syncedDebt.partyName, 120, 'Credit Customer'),
+              phone: clampString(syncedDebt.phone, 40),
+              referenceNo: clampString(syncedDebt.referenceNo, 48),
+              totalAmount: syncedDebt.totalAmount,
+              paidAmount: syncedDebt.paidAmount,
+              remainingAmount: syncedDebt.remainingAmount,
+              status: syncedDebt.status,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(doc(db, 'shops', uid, 'debts', debtDocId), {
+              ownerId: fbOwnerUid,
+              type: syncedDebt.type,
+              partyName: clampString(syncedDebt.partyName, 120, 'Credit Customer'),
+              phone: clampString(syncedDebt.phone, 40),
+              referenceNo: clampString(syncedDebt.referenceNo, 48),
+              totalAmount: syncedDebt.totalAmount,
+              paidAmount: syncedDebt.paidAmount,
+              remainingAmount: syncedDebt.remainingAmount,
+              dueDate: sanitizeDate(syncedDebt.dueDate),
+              status: syncedDebt.status,
+              note: clampString(syncedDebt.note, 240),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
         showToast(lang === 'my' ? 'အရောင်းမှတ်တမ်း ပြင်ဆင်ပြီးပါပြီ။' : 'Sale updated.');
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [user, activeShopId, effectivePermissions.editOrDeleteSales, effectivePermissions.giveDiscounts, denyPermission, lang, showToast]
+    [
+      user,
+      activeShopId,
+      sales,
+      debts,
+      effectivePermissions.editOrDeleteSales,
+      effectivePermissions.giveDiscounts,
+      denyPermission,
+      lang,
+      showToast,
+    ]
   );
 
   const deleteSale = useCallback(
@@ -3729,7 +3851,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       if (user.provider === 'supabase') {
-        const res = await deleteSupabaseSale(id);
+        const res = await deleteSupabaseSale(id, activeShopId);
         if (!res.ok) {
           showToast(res.error || 'Supabase delete failed', 'error');
           return;
@@ -4405,8 +4527,21 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         note: clampString(payload.note, 240),
       };
 
+      const matchedSales =
+        data.type === 'receivable' && data.referenceNo
+          ? sales.filter((s) => s.voucherNo === data.referenceNo)
+          : [];
+      const updatedLinkedSales = matchedSales.map((s) => ({
+        ...s,
+        paidAmount: status === 'settled' ? s.total : Math.min(s.total, paidAmount),
+      }));
+
       if (!user) {
         setDebts((prev) => prev.map((d) => (d.id === id ? { ...d, ...data } : d)));
+        if (updatedLinkedSales.length > 0) {
+          const map = new Map(updatedLinkedSales.map((s) => [s.id, s]));
+          setSales((prev) => prev.map((s) => map.get(s.id) || s));
+        }
         showToast(lang === 'my' ? 'အကြွေးစာရင်း ပြင်ဆင်ပြီးပါပြီ။' : 'Debt record updated.');
         return;
       }
@@ -4417,6 +4552,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
         setDebts((prev) => prev.map((d) => (d.id === id ? { ...d, ...data } : d)));
+        if (updatedLinkedSales.length > 0) {
+          await Promise.all(updatedLinkedSales.map((s) => upsertSupabaseSale(uid, s)));
+          const map = new Map(updatedLinkedSales.map((s) => [s.id, s]));
+          setSales((prev) => prev.map((s) => map.get(s.id) || s));
+        }
         showToast(lang === 'my' ? 'အကြွေးစာရင်း ပြင်ဆင်ပြီးပါပြီ။' : 'Debt record updated.');
         return;
       }
@@ -4427,12 +4567,26 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...data,
           updatedAt: serverTimestamp(),
         });
+        for (const s of updatedLinkedSales) {
+          await updateDoc(doc(db, 'shops', uid, 'sales', sanitizeId(s.id)), {
+            paidAmount: s.paidAmount,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
         showToast(lang === 'my' ? 'အကြွေးစာရင်း ပြင်ဆင်ပြီးပါပြီ။' : 'Debt record updated.');
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [user, activeShopId, effectivePermissions.manageDebtsAndExpenses, denyPermission, lang, showToast]
+    [
+      user,
+      activeShopId,
+      sales,
+      effectivePermissions.manageDebtsAndExpenses,
+      denyPermission,
+      lang,
+      showToast,
+    ]
   );
 
   const recordDebtPayment = useCallback(
@@ -4451,6 +4605,15 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const nextRemaining = Math.max(0, debt.totalAmount - nextPaid);
       const nextStatus: Debt['status'] = nextRemaining === 0 ? 'settled' : 'partial';
 
+      const matchedSales =
+        debt.type === 'receivable' && debt.referenceNo
+          ? sales.filter((s) => s.voucherNo === debt.referenceNo)
+          : [];
+      const updatedLinkedSales = matchedSales.map((s) => ({
+        ...s,
+        paidAmount: nextStatus === 'settled' ? s.total : Math.min(s.total, nextPaid),
+      }));
+
       if (!user) {
         setDebts((prev) =>
           prev.map((d) =>
@@ -4464,6 +4627,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : d
           )
         );
+        if (updatedLinkedSales.length > 0) {
+          const map = new Map(updatedLinkedSales.map((s) => [s.id, s]));
+          setSales((prev) => prev.map((s) => map.get(s.id) || s));
+        }
         showToast(lang === 'my' ? 'အကြွေးဆပ်ငွေ မှတ်တမ်းတင်ပြီးပါပြီ။' : 'Payment recorded.');
         return;
       }
@@ -4480,6 +4647,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
         setDebts((prev) => prev.map((d) => (d.id === debtId ? nextDebt : d)));
+        if (updatedLinkedSales.length > 0) {
+          await Promise.all(updatedLinkedSales.map((s) => upsertSupabaseSale(activeShopId, s)));
+          const map = new Map(updatedLinkedSales.map((s) => [s.id, s]));
+          setSales((prev) => prev.map((s) => map.get(s.id) || s));
+        }
         showToast(lang === 'my' ? 'အကြွေးဆပ်ငွေ မှတ်တမ်းတင်ပြီးပါပြီ။' : 'Payment recorded.');
         return;
       }
@@ -4492,12 +4664,27 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           status: nextStatus,
           updatedAt: serverTimestamp(),
         });
+        for (const s of updatedLinkedSales) {
+          await updateDoc(doc(db, 'shops', activeShopId, 'sales', sanitizeId(s.id)), {
+            paidAmount: s.paidAmount,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
         showToast(lang === 'my' ? 'အကြွေးဆပ်ငွေ မှတ်တမ်းတင်ပြီးပါပြီ။' : 'Payment recorded.');
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    [user, activeShopId, debts, effectivePermissions.manageDebtsAndExpenses, denyPermission, lang, showToast]
+    [
+      user,
+      activeShopId,
+      debts,
+      sales,
+      effectivePermissions.manageDebtsAndExpenses,
+      denyPermission,
+      lang,
+      showToast,
+    ]
   );
 
   const deleteDebt = useCallback(
@@ -4512,7 +4699,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       if (user.provider === 'supabase') {
-        const res = await deleteSupabaseDebt(id);
+        const res = await deleteSupabaseDebt(id, activeShopId);
         if (!res.ok) {
           showToast(res.error || 'Supabase delete failed', 'error');
           return;
@@ -4521,12 +4708,22 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         showToast(lang === 'my' ? 'အကြွေးမှတ်တမ်း ဖျက်ပြီးပါပြီ။' : 'Debt record deleted.', 'info');
         return;
       }
-      const path = `shops/${activeShopId}/debts/${id}`;
       try {
-        await deleteDoc(doc(db, 'shops', activeShopId, 'debts', sanitizeId(id)));
+        const docId = sanitizeId(id);
+        await deleteDoc(doc(db, 'shops', activeShopId, 'debts', docId));
+        if (docId !== id) {
+          await deleteDoc(doc(db, 'shops', activeShopId, 'debts', id)).catch(() => {});
+        }
+        setDebts((prev) => prev.filter((d) => d.id !== id));
         showToast(lang === 'my' ? 'အကြွေးမှတ်တမ်း ဖျက်ပြီးပါပြီ။' : 'Debt record deleted.', 'info');
       } catch (error) {
-        handleFirestoreError(error, OperationType.DELETE, path);
+        console.error('Failed to delete debt record:', error);
+        showToast(
+          lang === 'my'
+            ? 'အကြွေးမှတ်တမ်း ဖျက်၍မရပါ။ ခွင့်ပြုချက် သို့မဟုတ် အင်တာနက် စစ်ဆေးပါ။'
+            : 'Could not delete debt record. Please check permissions or connection.',
+          'error'
+        );
       }
     },
     [user, activeShopId, effectivePermissions.deleteRecords, denyPermission, lang, showToast]

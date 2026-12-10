@@ -1108,7 +1108,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-titanium-100 dark:divide-titanium-800">
-              {stats.todaySalesList.slice(0, 12).map((sale) => (
+              {stats.todaySalesList.slice(0, 12).map((sale) => {
+                const isUnsettledCredit =
+                  sale.paymentMethod === 'credit' && sale.paidAmount < sale.total;
+                return (
                 <tr
                   key={sale.id}
                   className="hover:bg-titanium-50/80 dark:hover:bg-titanium-800/40 transition-colors"
@@ -1126,11 +1129,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     {sale.paymentMethod}
                   </td>
                   <td className="px-4 py-3 text-right font-mono-num font-semibold text-titanium-900 dark:text-titanium-50 whitespace-nowrap">
-                    {formatMMK(sale.total)}
+                    {isUnsettledCredit ? '' : formatMMK(sale.total)}
                   </td>
                   {canViewCostProfit && (
                     <td className="px-4 py-3 text-right font-mono-num text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                      +{formatMMK(sale.profit)}
+                      {isUnsettledCredit ? '' : `+${formatMMK(sale.profit)}`}
                     </td>
                   )}
                   <td className="px-5 py-3 text-right">
@@ -1143,7 +1146,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {stats.todaySalesList.length === 0 && (
                 <tr>
                   <td colSpan={canViewCostProfit ? 7 : 6} className="px-5 py-10 text-center text-titanium-500 dark:text-titanium-400">

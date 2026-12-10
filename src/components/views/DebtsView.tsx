@@ -35,6 +35,7 @@ export const DebtsView: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [payTarget, setPayTarget] = useState<Debt | null>(null);
   const [payAmount, setPayAmount] = useState('');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Add / Edit form state
   const [type, setType] = useState<'receivable' | 'payable'>('receivable');
@@ -46,17 +47,22 @@ export const DebtsView: React.FC = () => {
   const [dueDate, setDueDate] = useState(getTodayISO());
   const [note, setNote] = useState('');
 
+  const activeDebts = useMemo(
+    () => debts.filter((d) => d.status !== 'settled' && d.remainingAmount > 0),
+    [debts]
+  );
+
   const dateFilteredDebts = useMemo(
-    () => debts.filter((d) => matchesDateFilter(d.dueDate, dateFilter)),
-    [debts, dateFilter]
+    () => activeDebts.filter((d) => matchesDateFilter(d.dueDate, dateFilter)),
+    [activeDebts, dateFilter]
   );
 
   const summary = useMemo(() => {
     const rec = dateFilteredDebts
-      .filter((d) => d.type === 'receivable' && d.status !== 'settled')
+      .filter((d) => d.type === 'receivable')
       .reduce((s, d) => s + d.remainingAmount, 0);
     const pay = dateFilteredDebts
-      .filter((d) => d.type === 'payable' && d.status !== 'settled')
+      .filter((d) => d.type === 'payable')
       .reduce((s, d) => s + d.remainingAmount, 0);
     return { rec, pay };
   }, [dateFilteredDebts]);
@@ -177,7 +183,7 @@ export const DebtsView: React.FC = () => {
         onChange={setDateFilter}
         lang={lang}
         resultCount={filtered.length}
-        totalCount={debts.length}
+        totalCount={activeDebts.length}
       />
 
       {/* Debts Table */}
@@ -239,11 +245,13 @@ export const DebtsView: React.FC = () => {
                     <td className="px-5 py-3 text-right whitespace-nowrap">
                       {canManage && debt.status !== 'settled' && (
                         <button
-                          onClick={() => {
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
                             setPayTarget(debt);
                             setPayAmount(String(debt.remainingAmount));
                           }}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline mr-3"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-burgundy-700 dark:text-burgundy-300 hover:underline mr-2.5"
                         >
                           <Banknote className="w-3.5 h-3.5" />
                           {t('recordPayment')}
@@ -251,9 +259,13 @@ export const DebtsView: React.FC = () => {
                       )}
                       {canManage && (
                         <button
-                          onClick={() => openEdit(debt)}
-                          className={`inline-flex items-center text-titanium-500 hover:text-burgundy-700 dark:hover:text-burgundy-300 ${
-                            canDeleteRecords ? 'mr-3' : ''
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEdit(debt);
+                          }}
+                          className={`inline-flex items-center justify-center p-1.5 rounded-md text-titanium-500 hover:text-burgundy-700 hover:bg-titanium-100 dark:hover:text-burgundy-300 dark:hover:bg-titanium-800 ${
+                            canDeleteRecords ? 'mr-1' : ''
                           }`}
                           aria-label={t('edit')}
                         >
@@ -262,8 +274,19 @@ export const DebtsView: React.FC = () => {
                       )}
                       {canDeleteRecords && (
                         <button
-                          onClick={() => deleteDebt(debt.id)}
-                          className="inline-flex items-center text-titanium-400 hover:text-red-600 dark:hover:text-red-400"
+                          type="button"
+                          disabled={deletingId === debt.id}
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            if (deletingId) return;
+                            setDeletingId(debt.id);
+                            try {
+                              await deleteDebt(debt.id);
+                            } finally {
+                              setDeletingId((prev) => (prev === debt.id ? null : prev));
+                            }
+                          }}
+                          className="inline-flex items-center justify-center p-1.5 rounded-md text-titanium-400 hover:text-red-600 hover:bg-red-50 dark:hover:text-red-400 dark:hover:bg-red-950/40 disabled:opacity-45"
                           aria-label={t('delete')}
                         >
                           <Trash2 className="w-3.5 h-3.5" />

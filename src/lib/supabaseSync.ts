@@ -940,6 +940,33 @@ export async function deleteSupabaseProduct(id: string): Promise<{ ok: boolean; 
   return error ? { ok: false, error: error.message } : { ok: true };
 }
 
+async function postSupabaseSyncProxy(
+  payload: Record<string, unknown>
+): Promise<{ ok: boolean; error?: string }> {
+  const supabase = getClientSupabase();
+  if (!supabase) return { ok: false, error: 'Supabase not configured.' };
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData.session?.access_token || '';
+    if (!token) return { ok: false, error: 'Authentication required for cloud sync.' };
+    const resp = await fetch('/api/supabase/sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!resp.ok || !json.ok) {
+      return { ok: false, error: json.error || `Sync failed (${resp.status})` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Sync request failed.' };
+  }
+}
+
 export async function upsertSupabaseSale(
   ownerId: string,
   s: Sale
@@ -964,13 +991,33 @@ export async function upsertSupabaseSale(
     note: String(s.note || ''),
     updated_at: new Date().toISOString(),
   });
-  return error ? { ok: false, error: error.message } : { ok: true };
+  if (!error) return { ok: true };
+  const fallback = await postSupabaseSyncProxy({ ownerId, sales: [s] });
+  return fallback.ok ? { ok: true } : { ok: false, error: fallback.error || error.message };
 }
 
-export async function deleteSupabaseSale(id: string): Promise<{ ok: boolean; error?: string }> {
+export async function deleteSupabaseSale(
+  id: string,
+  ownerId?: string
+): Promise<{ ok: boolean; error?: string }> {
   const supabase = getClientSupabase();
   if (!supabase) return { ok: false, error: 'Supabase not configured.' };
-  const { error } = await supabase.from('pos_sales').delete().eq('id', id);
+  const query = supabase.from('pos_sales').delete().eq('id', id);
+  const { data, error } = ownerId
+    ? await query.eq('owner_id', ownerId).select('id')
+    : await query.select('id');
+  if (!error && Array.isArray(data) && data.length > 0) return { ok: true };
+  if (ownerId) {
+    const fallback = await postSupabaseSyncProxy({
+      action: 'delete_record',
+      ownerId,
+      table: 'pos_sales',
+      id,
+    });
+    if (fallback.ok) return { ok: true };
+    if (error) return { ok: false, error: fallback.error || error.message };
+    return fallback;
+  }
   return error ? { ok: false, error: error.message } : { ok: true };
 }
 
@@ -1052,13 +1099,33 @@ export async function upsertSupabaseDebt(
     note: String(d.note || ''),
     updated_at: new Date().toISOString(),
   });
-  return error ? { ok: false, error: error.message } : { ok: true };
+  if (!error) return { ok: true };
+  const fallback = await postSupabaseSyncProxy({ ownerId, debts: [d] });
+  return fallback.ok ? { ok: true } : { ok: false, error: fallback.error || error.message };
 }
 
-export async function deleteSupabaseDebt(id: string): Promise<{ ok: boolean; error?: string }> {
+export async function deleteSupabaseDebt(
+  id: string,
+  ownerId?: string
+): Promise<{ ok: boolean; error?: string }> {
   const supabase = getClientSupabase();
   if (!supabase) return { ok: false, error: 'Supabase not configured.' };
-  const { error } = await supabase.from('pos_debts').delete().eq('id', id);
+  const query = supabase.from('pos_debts').delete().eq('id', id);
+  const { data, error } = ownerId
+    ? await query.eq('owner_id', ownerId).select('id')
+    : await query.select('id');
+  if (!error && Array.isArray(data) && data.length > 0) return { ok: true };
+  if (ownerId) {
+    const fallback = await postSupabaseSyncProxy({
+      action: 'delete_record',
+      ownerId,
+      table: 'pos_debts',
+      id,
+    });
+    if (fallback.ok) return { ok: true };
+    if (error) return { ok: false, error: fallback.error || error.message };
+    return fallback;
+  }
   return error ? { ok: false, error: error.message } : { ok: true };
 }
 

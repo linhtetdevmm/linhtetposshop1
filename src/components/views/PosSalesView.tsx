@@ -68,6 +68,7 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
 
   // Cart State
   const [cart, setCart] = useState<SaleItem[]>([]);
+  const [customerType, setCustomerType] = useState<'walkin' | 'online'>('walkin');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
@@ -313,11 +314,10 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
       if (paymentMethod === 'credit') setPaymentMethod('cash');
       setPaidAmount('');
     } else if (mode === 'half') {
-      if (paymentMethod === 'credit') setPaymentMethod('cash');
       setPaidAmount(grandTotal > 0 ? String(halfTotal) : '');
     } else {
-      if (paidAmount === '') {
-        setPaidAmount(paymentMethod === 'credit' ? '0' : '');
+      if (paymentMethod === 'credit' && paidAmount === '0') {
+        setPaidAmount('');
       }
     }
   };
@@ -326,8 +326,18 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
     if (cart.length === 0 || submitting) return;
     setSubmitting(true);
     try {
+      const trimmedName = customerName.trim();
+      const resolvedCustomerName =
+        customerType === 'online'
+          ? trimmedName
+            ? /online/i.test(trimmedName)
+              ? trimmedName
+              : `${trimmedName} (${t('onlineCustomer')})`
+            : t('onlineCustomer')
+          : trimmedName || t('walkInCustomer');
+
       const created = await createSale({
-        customerName,
+        customerName: resolvedCustomerName,
         customerPhone,
         paymentMethod,
         items: cart,
@@ -345,6 +355,7 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
 
       // Reset cart cleanly
       setCart([]);
+      setCustomerType('walkin');
       setCustomerName('');
       setCustomerPhone('');
       setDiscount('0');
@@ -394,11 +405,12 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
   }, [sales, historySearch, historyDateFilter]);
 
   return (
-    <div className="space-y-5">
-      {/* Sub-navigation Segmented Control + Mobile Catalog/Cart Quick Switch */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-4">
+      {/* Sub-navigation Segmented Control + Mobile Catalog/Cart Quick Switch (Sticky below header) */}
+      <div className="sticky top-16 z-20 -mx-1 px-2 py-2 bg-titanium-100/95 dark:bg-titanium-950/95 backdrop-blur-sm border-b border-titanium-200/80 dark:border-titanium-800/80 rounded-xl flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex items-center gap-1 p-1 bg-titanium-200/70 dark:bg-titanium-800 rounded-lg">
           <button
+            type="button"
             onClick={() => setSubTab('counter')}
             className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
               subTab === 'counter'
@@ -409,6 +421,7 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
             {t('posCounter')}
           </button>
           <button
+            type="button"
             onClick={() => setSubTab('history')}
             className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
               subTab === 'history'
@@ -590,7 +603,7 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
 
             {/* Right: Live POS Cart & Checkout (Sticky on Desktop with Deep Blue Header & Pinned Footer) */}
             <div
-              className={`lg:col-span-5 bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl shadow-sm overflow-hidden flex flex-col lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] ${
+              className={`lg:col-span-5 bg-white dark:bg-titanium-900 border border-titanium-200/90 dark:border-titanium-800 rounded-xl shadow-sm overflow-hidden flex flex-col lg:sticky lg:top-32 lg:max-h-[calc(100vh-9rem)] ${
                 mobilePane === 'catalog' ? 'hidden lg:flex' : 'flex'
               }`}
             >
@@ -689,30 +702,60 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                 )}
 
                 {/* Customer & Payment Fields */}
-                <div className="grid grid-cols-2 gap-3 pt-2 border-t border-titanium-200 dark:border-titanium-800">
-                  <div>
-                    <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
-                      {t('customerName')}
-                    </label>
-                    <input
-                      type="text"
-                      value={customerName}
-                      onChange={(e) => setCustomerName(e.target.value)}
-                      placeholder={t('walkInCustomer')}
-                      className="w-full px-3 py-1.5 text-sm bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
-                      {t('customerPhone')}
-                    </label>
-                    <input
-                      type="text"
-                      value={customerPhone}
-                      onChange={(e) => setCustomerPhone(e.target.value)}
-                      placeholder="09-..."
-                      className="w-full px-3 py-1.5 text-sm font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
-                    />
+                <div className="space-y-3 pt-2 border-t border-titanium-200 dark:border-titanium-800">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block text-xs text-titanium-500 dark:text-titanium-400">
+                          {t('customerName')}
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 mb-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setCustomerType('walkin')}
+                          className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                            customerType === 'walkin'
+                              ? 'border-burgundy-700 dark:border-burgundy-500 bg-burgundy-700 dark:bg-burgundy-600 text-white shadow-xs'
+                              : 'border-titanium-200 dark:border-titanium-700 bg-titanium-50 dark:bg-titanium-950 text-titanium-700 dark:text-titanium-300 hover:bg-titanium-100 dark:hover:bg-titanium-800'
+                          }`}
+                        >
+                          {t('walkInCustomer')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCustomerType('online')}
+                          className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap ${
+                            customerType === 'online'
+                              ? 'border-burgundy-700 dark:border-burgundy-500 bg-burgundy-700 dark:bg-burgundy-600 text-white shadow-xs'
+                              : 'border-titanium-200 dark:border-titanium-700 bg-titanium-50 dark:bg-titanium-950 text-titanium-700 dark:text-titanium-300 hover:bg-titanium-100 dark:hover:bg-titanium-800'
+                          }`}
+                        >
+                          {t('onlineCustomer')}
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={customerName}
+                        onChange={(e) => setCustomerName(e.target.value)}
+                        placeholder={
+                          customerType === 'online' ? t('onlineCustomer') : t('walkInCustomer')
+                        }
+                        className="w-full px-3 py-1.5 text-sm bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">
+                        {t('customerPhone')}
+                      </label>
+                      <input
+                        type="text"
+                        value={customerPhone}
+                        onChange={(e) => setCustomerPhone(e.target.value)}
+                        placeholder="09-..."
+                        className="w-full px-3 py-1.5 text-sm font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -731,7 +774,9 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                           setPaymentMethod(pm);
                           if (pm === 'credit') {
                             setPayMode('partial');
-                            setPaidAmount('0');
+                            if (paidAmount === String(grandTotal)) {
+                              setPaidAmount('');
+                            }
                           } else if (prevWasCredit) {
                             setPayMode('full');
                             setPaidAmount('');
@@ -846,7 +891,7 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                           }
                         }
                       }}
-                      placeholder={String(grandTotal)}
+                      placeholder={paymentMethod === 'credit' ? '0' : String(grandTotal)}
                       className="w-full px-3 py-1.5 text-sm font-mono-num bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
                     />
                   </div>
@@ -1004,7 +1049,13 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
               <div className="text-xs text-titanium-500 dark:text-titanium-400 font-mono-num">
                 {t('grandTotal')}:{' '}
                 <span className="font-semibold text-titanium-900 dark:text-titanium-50">
-                  {formatMMK(filteredSales.reduce((s, x) => s + x.total, 0))}
+                  {formatMMK(
+                    filteredSales.reduce(
+                      (s, x) =>
+                        s + (x.paymentMethod === 'credit' && x.paidAmount < x.total ? 0 : x.total),
+                      0
+                    )
+                  )}
                 </span>
               </div>
             </div>
@@ -1033,7 +1084,10 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                 </tr>
               </thead>
               <tbody className="divide-y divide-titanium-100 dark:divide-titanium-800">
-                {filteredSales.map((sale) => (
+                {filteredSales.map((sale) => {
+                  const isUnsettledCredit =
+                    sale.paymentMethod === 'credit' && sale.paidAmount < sale.total;
+                  return (
                   <tr key={sale.id} className="hover:bg-titanium-50/70 dark:hover:bg-titanium-800/40">
                     <td className="px-5 py-3 font-mono-num font-medium text-titanium-900 dark:text-titanium-50">
                       {sale.voucherNo}
@@ -1053,11 +1107,11 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                       {sale.paymentMethod}
                     </td>
                     <td className="px-4 py-3 text-right font-mono-num font-semibold text-titanium-900 dark:text-titanium-50">
-                      {formatMMK(sale.total)}
+                      {isUnsettledCredit ? '' : formatMMK(sale.total)}
                     </td>
                     {canViewCostProfit && (
                       <td className="px-4 py-3 text-right font-mono-num text-emerald-700 dark:text-emerald-400">
-                        +{formatMMK(sale.profit)}
+                        {isUnsettledCredit ? '' : `+${formatMMK(sale.profit)}`}
                       </td>
                     )}
                     <td className="px-5 py-3 text-right whitespace-nowrap">
@@ -1091,7 +1145,8 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1243,7 +1298,20 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                   <label className="block text-xs text-titanium-500 dark:text-titanium-400 mb-1">{t('paymentMethod')}</label>
                   <select
                     value={editPaymentMethod}
-                    onChange={(e) => setEditPaymentMethod(e.target.value as PaymentMethod)}
+                    onChange={(e) => {
+                      const nextPm = e.target.value as PaymentMethod;
+                      const prevPm = editPaymentMethod;
+                      setEditPaymentMethod(nextPm);
+                      if (nextPm === 'credit' && prevPm !== 'credit') {
+                        setEditPaidAmount('0');
+                      } else if (
+                        nextPm !== 'credit' &&
+                        prevPm === 'credit' &&
+                        (Number(editPaidAmount) || 0) === 0
+                      ) {
+                        setEditPaidAmount(String(editTotal));
+                      }
+                    }}
                     className="w-full px-3 py-2 text-sm bg-titanium-50 dark:bg-titanium-950 border border-titanium-200 dark:border-titanium-700 rounded-lg focus:outline-none focus:border-burgundy-600"
                   >
                     <option value="cash">{t('cash')}</option>
@@ -1268,6 +1336,16 @@ export const PosSalesView: React.FC<PosSalesViewProps> = ({ onOpenVoucher }) => 
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label className="block text-xs text-titanium-500 dark:text-titanium-400">{t('paidAmount')}</label>
                     <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditPaymentMethod('credit');
+                          setEditPaidAmount('0');
+                        }}
+                        className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap"
+                      >
+                        0
+                      </button>
                       <button
                         type="button"
                         onClick={() => setEditPaidAmount(String(Math.round(editTotal / 2)))}
