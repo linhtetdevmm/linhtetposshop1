@@ -943,12 +943,38 @@ export function subscribeAdminBillingOrders(
     }
   };
 
+  const onOrderUpdated = (e: Event) => {
+    const custom = e as CustomEvent<{
+      id: string;
+      status: 'approved' | 'rejected';
+      issuedPassCode?: string;
+      adminNote?: string;
+    }>;
+    const detail = custom.detail;
+    if (detail?.id) {
+      const existing = orderMap.get(detail.id);
+      if (existing) {
+        orderMap.set(detail.id, {
+          ...existing,
+          status: detail.status,
+          issuedPassCode: detail.issuedPassCode ?? existing.issuedPassCode,
+          adminNote: detail.adminNote ?? existing.adminNote,
+          updatedAtMs: Date.now(),
+        });
+        emitSorted();
+      } else {
+        refreshFromCloud();
+      }
+    }
+  };
+
   const onWindowFocus = () => {
     refreshFromCloud();
   };
 
   if (typeof window !== 'undefined') {
     window.addEventListener(BILLING_ORDER_EVENT, onLocalOrder);
+    window.addEventListener('linpos:billing-order-updated', onOrderUpdated);
     window.addEventListener('focus', onWindowFocus);
   }
 
@@ -960,6 +986,7 @@ export function subscribeAdminBillingOrders(
     }
     if (typeof window !== 'undefined') {
       window.removeEventListener(BILLING_ORDER_EVENT, onLocalOrder);
+      window.removeEventListener('linpos:billing-order-updated', onOrderUpdated);
       window.removeEventListener('focus', onWindowFocus);
     }
   };
@@ -1024,6 +1051,14 @@ export async function updateBillingOrderStatus(options: {
         // Logged
       }
     }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('linpos:billing-order-updated', {
+        detail: { id: order.id, status, issuedPassCode, adminNote },
+      })
+    );
   }
 
   return { ok: true };

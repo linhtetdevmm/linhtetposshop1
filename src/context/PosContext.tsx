@@ -13,6 +13,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromCache,
   getDocFromServer,
   getDocs,
   onSnapshot,
@@ -28,6 +29,7 @@ import {
   auth,
   db,
   handleFirestoreError,
+  isFirestoreOfflineError,
   OperationType,
   signInWithGoogle,
   signOutUser,
@@ -1139,6 +1141,18 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const shopPath = `shops/${uid}`;
     const ref = doc(db, 'shops', uid);
     try {
+      try {
+        const cachedSnap = await getDocFromCache(ref);
+        if (cachedSnap.exists()) {
+          shopDocReadyRef.current = uid;
+          return;
+        }
+      } catch {
+        // Not yet in local IndexedDB cache; continue to server check if online
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return;
+      }
       const snap = await getDoc(ref);
       if (!snap.exists()) {
         await setDoc(ref, {
@@ -1159,6 +1173,10 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       shopDocReadyRef.current = uid;
     } catch (error) {
+      if (isFirestoreOfflineError(error)) {
+        // Offline-first POS: allow onSnapshot listeners to attach and sync automatically when online
+        return;
+      }
       handleFirestoreError(error, OperationType.WRITE, shopPath);
     }
   }, []);
@@ -1821,7 +1839,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         setBranches(sortBranchesList(list));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'shops')
+      (err) => {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'shops');
+        }
+      }
     );
 
     return () => unsub();
@@ -1983,6 +2005,7 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             doc(db, 'shops', uid),
             (snap) => {
               if (snap.exists()) {
+                shopDocReadyRef.current = uid;
                 const remote = snap.data() as ShopSettings;
                 const localTg = loadShopTelegramPrefs(uid);
                 const remotePin = (remote.adminPinHash || '').trim();
@@ -1993,10 +2016,17 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   telegramChatId: remote.telegramChatId?.trim() || localTg?.chatId || '',
                   adminPinHash: remotePin || loadShopAdminPinHash(uid),
                 });
+              } else if (!snap.metadata.fromCache && uid === user.uid) {
+                void ensureShopDoc(uid, user.displayName);
               }
               setLoadingData(false);
             },
-            (err) => handleFirestoreError(err, OperationType.GET, `shops/${uid}`)
+            (err) => {
+              setLoadingData(false);
+              if (!isFirestoreOfflineError(err)) {
+                handleFirestoreError(err, OperationType.GET, `shops/${uid}`);
+              }
+            }
           )
         );
 
@@ -2023,7 +2053,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
               setter(list);
             },
-            (err) => handleFirestoreError(err, OperationType.LIST, path)
+            (err) => {
+              if (!isFirestoreOfflineError(err)) {
+                handleFirestoreError(err, OperationType.LIST, path);
+              }
+            }
           );
           unsubscribers.push(u);
         };
@@ -2060,7 +2094,11 @@ export const PosProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 .sort((a, b) => a.name.localeCompare(b.name));
               setStaffMembers(list);
             },
-            (err) => handleFirestoreError(err, OperationType.LIST, staffPath)
+            (err) => {
+              if (!isFirestoreOfflineError(err)) {
+                handleFirestoreError(err, OperationType.LIST, staffPath);
+              }
+            }
           )
         );
       })

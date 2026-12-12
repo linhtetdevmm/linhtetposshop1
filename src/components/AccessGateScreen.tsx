@@ -38,6 +38,7 @@ export const AccessGateScreen: React.FC = () => {
     authError,
     accessStatus,
     activeLicense,
+    activePass,
     subscriptionExpiry,
     isSubscriptionExpired,
     refreshSubscriptionStatus,
@@ -156,6 +157,9 @@ export const AccessGateScreen: React.FC = () => {
   const effectiveExpiryMs = subscriptionExpiry ?? activeLicense?.expiresAtMs ?? 0;
   const expiredState = accessStatus === 'expired' || isSubscriptionExpired;
   const expiredDaysAgo = getExpiredDaysAgo(effectiveExpiryMs);
+  const hasPurchasedBefore = Boolean(
+    user && (expiredState || activeLicense || activePass || subscriptionExpiry)
+  );
 
   const handleSubmitPass = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -308,7 +312,13 @@ export const AccessGateScreen: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-500/25 hover:bg-emerald-500/40 dark:bg-emerald-500/20 dark:hover:bg-emerald-500/35 border border-emerald-300/45 dark:border-emerald-400/40 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <CreditCard className="w-3.5 h-3.5 shrink-0" />
-            <span>Billing</span>
+            <span>
+              {hasPurchasedBefore
+                ? lang === 'my'
+                  ? 'သက်တမ်းတိုးရန်'
+                  : 'Renew'
+                : 'Billing'}
+            </span>
           </button>
           <PWAInstallButton lang={lang} variant="header-dark" />
           <button
@@ -615,7 +625,9 @@ export const AccessGateScreen: React.FC = () => {
                     className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap"
                   >
                     <CreditCard className="w-3.5 h-3.5" />
-                    {lang === 'my' ? 'Billing — Plan နှင့် သက်တမ်းတိုးနှုန်းထားများ ကြည့်မည်' : 'Open Billing & Renewal Plans'}
+                    {lang === 'my'
+                      ? 'သက်တမ်းတိုးရန် (Plan နှင့် ငွေချေရန်)'
+                      : 'Renew Subscription & Pay'}
                   </button>
 
                   {renewalInfoMsg && (

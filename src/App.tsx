@@ -44,12 +44,15 @@ import {
 import { VoucherModal } from './components/VoucherModal';
 import { ConnectionStatusBadge } from './components/ConnectionStatusBadge';
 import { LowStockNotification } from './components/LowStockNotification';
+import { AdminBillingNotification } from './components/AdminBillingNotification';
 import { SubscriptionBadge } from './components/SubscriptionBadge';
 import { BranchSwitcher } from './components/BranchSwitcher';
 import { RoleSwitcher } from './components/RoleSwitcher';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { AccessGateScreen } from './components/AccessGateScreen';
 import { BillingModal } from './components/BillingModal';
+import type { BillingOrderRecord } from './lib/billingPackages';
+import { subscribeAdminBillingOrders } from './lib/billingService';
 import { DashboardView } from './components/views/DashboardView';
 import { PosSalesView } from './components/views/PosSalesView';
 import { ProductsView } from './components/views/ProductsView';
@@ -80,6 +83,8 @@ function PosShell() {
     signingIn,
     isAdmin,
     accessStatus,
+    activeLicense,
+    activePass,
     subscriptionExpiry,
     isSubscriptionExpired,
     subscriptionDaysRemaining,
@@ -109,6 +114,9 @@ function PosShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [voucherSale, setVoucherSale] = useState<Sale | null>(null);
   const [billingOpen, setBillingOpen] = useState(false);
+  const [adminBillingOrders, setAdminBillingOrders] = useState<BillingOrderRecord[]>([]);
+  const [adminSubTab, setAdminSubTab] = useState<'passes' | 'users' | 'billing'>('passes');
+  const [adminSubTabTriggerKey, setAdminSubTabTriggerKey] = useState(0);
   const [customStockThreshold, setCustomStockThreshold] = useState<number | null>(() =>
     loadStockThreshold(activeShopId)
   );
@@ -116,6 +124,30 @@ function PosShell() {
   const [reportsInitialMode, setReportsInitialMode] = useState<ReportMode | undefined>(undefined);
   const [reportsInitialMonth, setReportsInitialMonth] = useState<string | undefined>(undefined);
   const [reportsTriggerKey, setReportsTriggerKey] = useState(0);
+
+  useEffect(() => {
+    if (!isAdmin || !user || accessStatus !== 'granted') {
+      setAdminBillingOrders([]);
+      return;
+    }
+    return subscribeAdminBillingOrders((list) => {
+      setAdminBillingOrders(list);
+    }, user.provider);
+  }, [isAdmin, user, accessStatus]);
+
+  const pendingBillingOrders = useMemo(
+    () => adminBillingOrders.filter((o) => o.status === 'pending'),
+    [adminBillingOrders]
+  );
+  const pendingBillingCount = pendingBillingOrders.length;
+
+  const handleOpenAdminBilling = () => {
+    if (!isAdmin || activeRole !== 'admin') return;
+    setAdminSubTab('billing');
+    setAdminSubTabTriggerKey((k) => k + 1);
+    setActiveTab('admin');
+    setMobileMenuOpen(false);
+  };
 
   useEffect(() => {
     setCustomStockThreshold(loadStockThreshold(activeShopId));
@@ -230,6 +262,8 @@ function PosShell() {
   const currentNav = navItems.find((n) => n.id === activeTab) || navItems[0];
   const remainingDays = subscriptionDaysRemaining;
   const canOpenSettings = activeRole === 'admin' || effectivePermissions.viewSettings;
+  const hasPurchasedBefore =
+    !isAdmin && Boolean(activeLicense || activePass || subscriptionExpiry);
 
   const handleSelectNav = (id: NavTab) => {
     setActiveTab(id);
@@ -305,20 +339,27 @@ function PosShell() {
             const active = activeTab === item.id;
             const IconComp = item.Icon;
             const showStockBadge = item.id === 'stock' && lowStockCount > 0;
-            const badgeText = lowStockCount > 99 ? '99+' : String(lowStockCount);
-            const badgeTone = hasOutOfStock
+            const showAdminBillingBadge = item.id === 'admin' && pendingBillingCount > 0;
+            const showBadge = showStockBadge || showAdminBillingBadge;
+            const rawCount = showAdminBillingBadge ? pendingBillingCount : lowStockCount;
+            const badgeText = rawCount > 99 ? '99+' : String(rawCount);
+            const badgeTone = showAdminBillingBadge
+              ? 'bg-amber-400 text-titanium-950 border-amber-300'
+              : hasOutOfStock
               ? 'bg-red-500 text-white border-red-400'
               : 'bg-amber-400 text-titanium-950 border-amber-300';
-            const stockTitle = showStockBadge
+            const itemTitle = showStockBadge
               ? `${item.label} (${lowStockCount} ${lang === 'my' ? 'မျိုး လက်ကျန်နည်း' : 'low stock'})`
+              : showAdminBillingBadge
+              ? `${item.label} (${pendingBillingCount} ${lang === 'my' ? 'ခု သက်တမ်းတိုး/အဝယ်စစ်ရန်' : 'pending billing'})`
               : item.label;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => handleSelectNav(item.id)}
-                title={stockTitle}
-                aria-label={stockTitle}
+                title={itemTitle}
+                aria-label={itemTitle}
                 className={`relative w-full flex items-center rounded-xl transition-all ${
                   sidebarExpanded ? 'gap-3 px-3.5 py-2.5 text-left' : 'justify-center h-10 px-0'
                 } ${
@@ -335,7 +376,7 @@ function PosShell() {
                   aria-hidden="true"
                 />
                 {sidebarExpanded && <span className="text-sm truncate">{item.label}</span>}
-                {showStockBadge &&
+                {showBadge &&
                   (sidebarExpanded ? (
                     <span
                       className={`ml-auto px-1.5 py-0.5 text-[10px] font-mono-num font-bold rounded-md border leading-none shrink-0 ${badgeTone}`}
@@ -516,7 +557,12 @@ function PosShell() {
                 const active = activeTab === item.id;
                 const IconComp = item.Icon;
                 const showStockBadge = item.id === 'stock' && lowStockCount > 0;
-                const badgeTone = hasOutOfStock
+                const showAdminBillingBadge = item.id === 'admin' && pendingBillingCount > 0;
+                const showBadge = showStockBadge || showAdminBillingBadge;
+                const rawCount = showAdminBillingBadge ? pendingBillingCount : lowStockCount;
+                const badgeTone = showAdminBillingBadge
+                  ? 'bg-amber-400 text-titanium-950 border-amber-300'
+                  : hasOutOfStock
                   ? 'bg-red-500 text-white border-red-400'
                   : 'bg-amber-400 text-titanium-950 border-amber-300';
                 return (
@@ -537,11 +583,11 @@ function PosShell() {
                       aria-hidden="true"
                     />
                     <span className="truncate">{item.label}</span>
-                    {showStockBadge && (
+                    {showBadge && (
                       <span
                         className={`ml-auto px-1.5 py-0.5 text-[10px] font-mono-num font-bold rounded-md border leading-none shrink-0 ${badgeTone}`}
                       >
-                        {lowStockCount > 99 ? '99+' : lowStockCount}
+                        {rawCount > 99 ? '99+' : rawCount}
                       </span>
                     )}
                   </button>
@@ -649,7 +695,13 @@ function PosShell() {
               className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg border border-burgundy-200 dark:border-burgundy-800/80 bg-burgundy-50/85 hover:bg-burgundy-100/90 dark:bg-burgundy-950/50 dark:hover:bg-burgundy-950/80 text-burgundy-800 dark:text-burgundy-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
             >
               <CreditCard className="w-3.5 h-3.5 shrink-0" />
-              <span>Billing</span>
+              <span>
+                {hasPurchasedBefore
+                  ? lang === 'my'
+                    ? 'သက်တမ်းတိုးရန်'
+                    : 'Renew'
+                  : 'Billing'}
+              </span>
             </button>
             {canOpenSettings && (
               <SubscriptionBadge
@@ -658,6 +710,13 @@ function PosShell() {
                   setActiveTab('settings');
                 }}
                 onOpenBilling={() => setBillingOpen(true)}
+              />
+            )}
+            {isAdmin && activeRole === 'admin' && (
+              <AdminBillingNotification
+                orders={pendingBillingOrders}
+                lang={lang}
+                onOpenBillingOrders={handleOpenAdminBilling}
               />
             )}
             {effectivePermissions.viewStock && (
@@ -732,6 +791,12 @@ function PosShell() {
                   onNavigate={setActiveTab}
                   onOpenVoucher={(sale) => setVoucherSale(sale)}
                   onOpenBestSellers={handleOpenBestSellers}
+                  pendingBillingOrders={
+                    isAdmin && activeRole === 'admin' ? pendingBillingOrders : []
+                  }
+                  onOpenAdminBilling={
+                    isAdmin && activeRole === 'admin' ? handleOpenAdminBilling : undefined
+                  }
                 />
               )}
               {activeTab === 'pos' && effectivePermissions.usePos && (
@@ -765,7 +830,11 @@ function PosShell() {
                 <SettingsSyncView initialTab={settingsTab} />
               )}
               {activeTab === 'admin' && isAdmin && activeRole === 'admin' && (
-                <AdminAccessView onNavigate={setActiveTab} />
+                <AdminAccessView
+                  onNavigate={setActiveTab}
+                  initialSubTab={adminSubTab}
+                  initialTriggerKey={adminSubTabTriggerKey}
+                />
               )}
             </>
           )}

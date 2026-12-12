@@ -13,6 +13,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   Award,
+  BellRing,
   CalendarCheck2,
   CalendarClock,
   ChevronLeft,
@@ -26,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import type { NavTab, Sale } from '../../types/pos';
+import type { BillingOrderRecord } from '../../lib/billingPackages';
 import { usePos } from '../../context/PosContext';
 import { useT } from '../../i18n/translations';
 import { exportElementToPdf, formatMMK, getTodayISO } from '../../lib/format';
@@ -57,12 +59,16 @@ interface DashboardViewProps {
   onNavigate: (tab: NavTab) => void;
   onOpenVoucher: (sale: Sale) => void;
   onOpenBestSellers?: (month: string) => void;
+  pendingBillingOrders?: BillingOrderRecord[];
+  onOpenAdminBilling?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onOpenVoucher,
   onOpenBestSellers,
+  pendingBillingOrders = [],
+  onOpenAdminBilling,
 }) => {
   const {
     shop,
@@ -312,6 +318,125 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6 pb-20">
+      {/* Outer Dashboard Admin Renewal & Billing Notifications */}
+      {onOpenAdminBilling && pendingBillingOrders.length > 0 && (
+        <section
+          aria-label={
+            lang === 'my'
+              ? 'Admin သက်တမ်းတိုးနှင့် အဝယ်သတိပေးချက်များ'
+              : 'Admin Renewal & Billing Notifications'
+          }
+          className="bg-white dark:bg-titanium-900 border border-amber-300/90 dark:border-amber-700/70 rounded-xl shadow-xs overflow-hidden"
+        >
+          <div className="px-4 sm:px-5 py-3.5 bg-amber-50/80 dark:bg-amber-950/35 border-b border-amber-200/80 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-amber-100 dark:bg-amber-900/60 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 flex items-center justify-center shrink-0">
+                <BellRing className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-titanium-900 dark:text-titanium-50 truncate">
+                  {lang === 'my'
+                    ? `သက်တမ်းတိုး / ဝယ်ယူမှု သတိပေးချက် (${pendingBillingOrders.length})`
+                    : `Pending Renewal & Billing Requests (${pendingBillingOrders.length})`}
+                </h2>
+                <p className="text-xs text-titanium-600 dark:text-titanium-400 truncate">
+                  {lang === 'my'
+                    ? 'Customer များမှ ငွေလွှဲအတည်ပြုချက် တင်ပြထားပါသည် — စစ်ဆေးပြီး Pass ထုတ်/သက်တမ်းတိုးပေးနိုင်ပါသည်။'
+                    : 'Customer payment proofs are waiting for Admin review and approval.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenAdminBilling}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <span>
+                {lang === 'my' ? 'Billing & QR Orders တွင် ဖွင့်စစ်မည်' : 'Review & Approve'}
+              </span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="divide-y divide-titanium-100 dark:divide-titanium-800">
+            {pendingBillingOrders.slice(0, 4).map((ord) => {
+              const isRenewal = Boolean(ord.currentPassCode);
+              return (
+                <button
+                  key={ord.id}
+                  type="button"
+                  onClick={onOpenAdminBilling}
+                  className="w-full px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-left hover:bg-titanium-50 dark:hover:bg-titanium-800/40 transition-colors"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-sm font-semibold text-titanium-900 dark:text-titanium-50 truncate">
+                      {ord.customerName || ord.customerEmail || ord.customerPhone || 'Customer'}
+                    </div>
+                    <div className="text-xs text-titanium-500 dark:text-titanium-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span
+                        className={
+                          isRenewal
+                            ? 'font-medium text-burgundy-700 dark:text-burgundy-300'
+                            : 'font-medium text-emerald-700 dark:text-emerald-400'
+                        }
+                      >
+                        {isRenewal
+                          ? lang === 'my'
+                            ? `သက်တမ်းတိုး (${ord.currentPassCode})`
+                            : `Renewal (${ord.currentPassCode})`
+                          : lang === 'my'
+                          ? 'ဝယ်ယူမှုအသစ်'
+                          : 'New Purchase'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{ord.paymentMethod.toUpperCase()}</span>
+                      {ord.transactionRef && ord.paymentMethod !== 'free_trial' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono-num">Tx {ord.transactionRef}</span>
+                        </>
+                      )}
+                      {ord.customerPhone && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono-num">{ord.customerPhone}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-sm font-bold font-mono-num text-burgundy-700 dark:text-burgundy-300">
+                      {ord.amountMmk === 0
+                        ? 'FREE'
+                        : `${ord.amountMmk.toLocaleString('en-US')} mmk`}
+                    </div>
+                    <div className="text-xs font-mono-num text-titanium-500 dark:text-titanium-400">
+                      {ord.packageName} · +{ord.durationDays} {lang === 'my' ? 'ရက်' : 'd'}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+            {pendingBillingOrders.length > 4 && (
+              <div className="px-4 sm:px-5 py-2.5 text-xs text-titanium-500 dark:text-titanium-400 flex items-center justify-between">
+                <span>
+                  {lang === 'my'
+                    ? `နောက်ထပ် စစ်ဆေးရန် ${pendingBillingOrders.length - 4} ခု ကျန်ရှိပါသေးသည်`
+                    : `+${pendingBillingOrders.length - 4} more pending orders`}
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenAdminBilling}
+                  className="font-semibold text-burgundy-700 dark:text-burgundy-300 hover:underline whitespace-nowrap"
+                >
+                  {lang === 'my' ? 'အားလုံးကြည့်မည်' : 'View All'}
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Global Dashboard Data Filter (All / By Date / By Month / Range) */}
       <DateFilterBar
         value={dateFilter}

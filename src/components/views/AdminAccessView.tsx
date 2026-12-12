@@ -70,6 +70,8 @@ import { AdminBillingTab } from './AdminBillingTab';
 
 interface AdminAccessViewProps {
   onNavigate: (tab: NavTab) => void;
+  initialSubTab?: 'passes' | 'users' | 'billing';
+  initialTriggerKey?: number;
 }
 
 interface ShopRow extends ShopSettings {
@@ -95,11 +97,23 @@ function buildKeyLink(passCode?: string, includePassQuery = true): string {
   return `${FIXED_KEY_SHARE_URL}/`;
 }
 
-export const AdminAccessView: React.FC<AdminAccessViewProps> = ({ onNavigate }) => {
+export const AdminAccessView: React.FC<AdminAccessViewProps> = ({
+  onNavigate,
+  initialSubTab,
+  initialTriggerKey,
+}) => {
   const { user, isAdmin, lang, showToast, adminSelectShop, activeShopId } = usePos();
 
-  const [subTab, setSubTab] = useState<'passes' | 'users' | 'billing'>('passes');
+  const [subTab, setSubTab] = useState<'passes' | 'users' | 'billing'>(
+    initialSubTab || 'passes'
+  );
   const [pendingBillingCount, setPendingBillingCount] = useState(0);
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab, initialTriggerKey]);
   const [passes, setPasses] = useState<AccessPass[]>([]);
   const [licenses, setLicenses] = useState<UserLicense[]>([]);
   const [shops, setShops] = useState<ShopRow[]>([]);

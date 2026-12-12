@@ -101,11 +101,12 @@ const configuredDatabaseId = (
 export const db = initializeFirestore(
   app,
   {
+    experimentalAutoDetectLongPolling: true,
     localCache: persistentLocalCache({
       tabManager: persistentMultipleTabManager(),
     }),
   },
-  configuredDatabaseId
+  configuredDatabaseId || undefined
 );
 
 export const auth = getAuth(app);
@@ -217,6 +218,17 @@ export interface FirestoreErrorInfo {
       email?: string | null;
     }[];
   };
+}
+
+export function isFirestoreOfflineError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code;
+  if (code === 'unavailable') return true;
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return (
+    msg.includes('client is offline') ||
+    msg.includes('failed to get document because the client is offline') ||
+    msg.includes('network error')
+  );
 }
 
 export function handleFirestoreError(

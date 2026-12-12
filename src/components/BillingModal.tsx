@@ -121,8 +121,19 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
+  const hasPurchasedBefore =
+    !isAdmin && Boolean(activeLicense || activePass || subscriptionExpiry);
+
+  const visiblePackages = useMemo(
+    () =>
+      hasPurchasedBefore
+        ? LIN_POS_PACKAGES.filter((pkg) => !pkg.isTrial)
+        : LIN_POS_PACKAGES,
+    [hasPurchasedBefore]
+  );
+
   const vitraPlans = useMemo<VitraPlan[]>(() => {
-    return LIN_POS_PACKAGES.map((pkg) => ({
+    return visiblePackages.map((pkg) => ({
       id: pkg.id,
       name: lang === 'my' ? pkg.titleMy : pkg.titleEn,
       badge: lang === 'my' ? pkg.bonusLabelMy : pkg.bonusLabelEn,
@@ -139,10 +150,10 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
       popular: pkg.popular,
       features: lang === 'my' ? pkg.featuresMy : pkg.featuresEn,
     }));
-  }, [lang]);
+  }, [lang, visiblePackages]);
 
   const pricingTablePlans = useMemo<PricingPlan[]>(() => {
-    return LIN_POS_PACKAGES.map((pkg) => {
+    return visiblePackages.map((pkg) => {
       const isSelected = pkg.id === selectedPkgId;
       return {
         id: pkg.id,
@@ -180,17 +191,24 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
           ? lang === 'my'
             ? 'ရွေးချယ်ပြီး · အောက်တွင် ငွေချေပါ'
             : 'Selected · Pay Below'
+          : hasPurchasedBefore
+          ? lang === 'my'
+            ? 'ဤ Package ဖြင့် သက်တမ်းတိုးမည်'
+            : 'Select Renewal Plan'
           : lang === 'my'
           ? 'ဤ Package ကို ဝယ်မည်'
           : 'Select & Pay',
         features: lang === 'my' ? pkg.featuresMy : pkg.featuresEn,
       };
     });
-  }, [lang, selectedPkgId]);
+  }, [lang, selectedPkgId, visiblePackages, hasPurchasedBefore]);
 
   const selectedPkg = useMemo(
-    () => LIN_POS_PACKAGES.find((p) => p.id === selectedPkgId) || LIN_POS_PACKAGES[3],
-    [selectedPkgId]
+    () =>
+      visiblePackages.find((p) => p.id === selectedPkgId) ||
+      visiblePackages.find((p) => p.id === 'pkg_3m_15d') ||
+      visiblePackages[0],
+    [selectedPkgId, visiblePackages]
   );
 
   const isTrialPkg = Boolean(selectedPkg.isTrial || selectedPkg.priceMmk === 0);
@@ -451,15 +469,29 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base sm:text-lg font-bold text-titanium-900 dark:text-titanium-50 truncate">
-                  Billing · Lin Pos System
+                  {hasPurchasedBefore
+                    ? lang === 'my'
+                      ? 'သက်တမ်းတိုးရန် · Lin Pos System'
+                      : 'Renew Subscription · Lin Pos System'
+                    : 'Billing · Lin Pos System'}
                 </h2>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 whitespace-nowrap">
                   <Sparkles className="w-3 h-3" />
-                  {lang === 'my' ? 'ပထမ ၁ လ အခမဲ့ + KPay/WavePay QR' : 'First Month FREE · KPay/WavePay QR'}
+                  {hasPurchasedBefore
+                    ? lang === 'my'
+                      ? 'KPay / WavePay QR ဖြင့် တိုက်ရိုက် သက်တမ်းတိုး'
+                      : 'Instant KPay / WavePay Renewal'
+                    : lang === 'my'
+                    ? 'ပထမ ၁ လ အခမဲ့ + KPay/WavePay QR'
+                    : 'First Month FREE · KPay/WavePay QR'}
                 </span>
               </div>
               <p className="text-xs text-titanium-500 dark:text-titanium-400 truncate">
-                {lang === 'my'
+                {hasPurchasedBefore
+                  ? lang === 'my'
+                    ? 'သက်တမ်းတိုးမည့် Package ရွေးချယ်ပြီး KBZPay / WavePay QR ဖြင့် ငွေချေပါ (လက်ရှိ Pass တွင် ရက်ပေါင်းထည့်ပေးပါမည်)။'
+                    : 'Choose a renewal package and pay via KBZPay or WavePay QR to extend your active pass.'
+                  : lang === 'my'
                   ? 'Package ရွေးချယ်ပြီး KBZPay / WavePay QR ဖြင့် တန်းဝယ်ယူ သို့မဟုတ် သက်တမ်းတိုးနိုင်ပါသည်။'
                   : 'Choose a promotional package and pay instantly via KBZPay or WavePay QR.'}
               </p>
@@ -510,34 +542,64 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
         <div className="p-4 sm:p-6 space-y-6">
           {/* Promotional Banner & Current Status */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-            <div className="lg:col-span-7 rounded-2xl bg-gradient-to-r from-burgundy-800 via-burgundy-700 to-burgundy-900 text-white p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 shadow-md">
-              <div className="space-y-1">
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-400 text-titanium-950">
-                  <Sparkles className="w-3 h-3" />
-                  FIRST MONTH FREE · 100%
+            {hasPurchasedBefore ? (
+              <div className="lg:col-span-7 rounded-2xl bg-gradient-to-r from-burgundy-800 via-burgundy-700 to-burgundy-900 text-white p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 shadow-md">
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-400 text-titanium-950">
+                    <CalendarClock className="w-3 h-3" />
+                    {lang === 'my' ? 'လိုင်စင် သက်တမ်းတိုးရန်' : 'SUBSCRIPTION RENEWAL'}
+                  </div>
+                  <h3 className="text-base sm:text-lg font-extrabold tracking-tight">
+                    {lang === 'my'
+                      ? 'လက်ရှိဆိုင်ဒေတာ မပျက်စီးဘဲ သက်တမ်းတိုးပါ'
+                      : 'Extend Your Active Lin Pos License'}
+                  </h3>
+                  <p className="text-xs text-burgundy-100">
+                    {lang === 'my'
+                      ? `အောက်မှ Package တစ်ခုရွေး၍ ငွေချေပါက လက်ရှိ Pass တွင် ရက်အပိုများ ပေါင်းထည့်ပေးပါမည် · Viber: ${viberNumber}`
+                      : `Days from your selected renewal plan are added to your current pass · Viber: ${viberNumber}`}
+                  </p>
                 </div>
-                <h3 className="text-base sm:text-lg font-extrabold tracking-tight">
-                  {lang === 'my'
-                    ? 'ပထမ ၁ လ အစမ်းသုံး FREE! (POS & Inventory)'
-                    : 'First Month FREE Trial — Smart Business, Smart Solution'}
-                </h3>
-                <p className="text-xs text-burgundy-100">
-                  {lang === 'my'
-                    ? `အဝယ်အရောင်းနှင့် စာရင်းချုပ်စနစ် · Viber ဆက်သွယ်ရန်: ${viberNumber}`
-                    : `Complete POS, Inventory & Accounting · Viber Support: ${viberNumber}`}
-                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    checkoutPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                  }}
+                  className="px-4 py-2 text-xs font-bold bg-white text-burgundy-900 hover:bg-amber-100 rounded-xl shadow-sm transition-colors whitespace-nowrap shrink-0"
+                >
+                  {lang === 'my' ? 'သက်တမ်းတိုး ငွေချေမည်' : 'Proceed to Renew'}
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedPkgId('trial_1m');
-                  checkoutPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                }}
-                className="px-4 py-2 text-xs font-bold bg-white text-burgundy-900 hover:bg-amber-100 rounded-xl shadow-sm transition-colors whitespace-nowrap shrink-0"
-              >
-                {lang === 'my' ? '၁ လ အခမဲ့ စမ်းသုံးမည်' : 'Claim First Month Free'}
-              </button>
-            </div>
+            ) : (
+              <div className="lg:col-span-7 rounded-2xl bg-gradient-to-r from-burgundy-800 via-burgundy-700 to-burgundy-900 text-white p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 shadow-md">
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-400 text-titanium-950">
+                    <Sparkles className="w-3 h-3" />
+                    FIRST MONTH FREE · 100%
+                  </div>
+                  <h3 className="text-base sm:text-lg font-extrabold tracking-tight">
+                    {lang === 'my'
+                      ? 'ပထမ ၁ လ အစမ်းသုံး FREE! (POS & Inventory)'
+                      : 'First Month FREE Trial — Smart Business, Smart Solution'}
+                  </h3>
+                  <p className="text-xs text-burgundy-100">
+                    {lang === 'my'
+                      ? `အဝယ်အရောင်းနှင့် စာရင်းချုပ်စနစ် · Viber ဆက်သွယ်ရန်: ${viberNumber}`
+                      : `Complete POS, Inventory & Accounting · Viber Support: ${viberNumber}`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedPkgId('trial_1m');
+                    checkoutPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                  }}
+                  className="px-4 py-2 text-xs font-bold bg-white text-burgundy-900 hover:bg-amber-100 rounded-xl shadow-sm transition-colors whitespace-nowrap shrink-0"
+                >
+                  {lang === 'my' ? '၁ လ အခမဲ့ စမ်းသုံးမည်' : 'Claim First Month Free'}
+                </button>
+              </div>
+            )}
 
             <div className="lg:col-span-5 rounded-2xl border border-titanium-200 dark:border-titanium-800 bg-titanium-50 dark:bg-titanium-950/70 px-4 py-3.5 flex items-center justify-between gap-3">
               {isExistingSubscriber ? (
@@ -602,9 +664,13 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-titanium-900 dark:text-titanium-50">
-                {lang === 'my'
-                  ? 'သင့်လုပ်ငန်းအတွက် Package ရွေးချယ်ပါ (၆ မျိုး)'
-                  : 'Choose Your Lin Pos System Package (6 Plans)'}
+                {hasPurchasedBefore
+                  ? lang === 'my'
+                    ? `သက်တမ်းတိုး Package ရွေးချယ်ပါ (${visiblePackages.length} မျိုး)`
+                    : `Choose a Renewal Package (${visiblePackages.length} Plans)`
+                  : lang === 'my'
+                  ? `သင့်လုပ်ငန်းအတွက် Package ရွေးချယ်ပါ (${visiblePackages.length} မျိုး)`
+                  : `Choose Your Lin Pos System Package (${visiblePackages.length} Plans)`}
               </h3>
               <p className="text-[11px] text-titanium-500 dark:text-titanium-400">
                 {lang === 'my'
