@@ -39,6 +39,7 @@ import {
   fetchAdminBillingOrders,
   fetchBillingPaymentConfig,
   saveBillingPaymentConfig,
+  subscribeAdminBillingOrders,
   updateBillingOrderStatus,
 } from '../../lib/billingService';
 import { processUploadedQrImage } from '../../lib/qrCode';
@@ -106,7 +107,15 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
 
   useEffect(() => {
     void loadAll();
-  }, [loadAll]);
+    const unsubscribe = subscribeAdminBillingOrders((list) => {
+      setOrders(list);
+      onOrdersCountChange?.(list.filter((o) => o.status === 'pending').length);
+      setLoadingOrders(false);
+    }, user?.provider);
+    return () => {
+      unsubscribe();
+    };
+  }, [loadAll, user?.provider, onOrdersCountChange]);
 
   const filteredOrders = useMemo(() => {
     if (statusFilter === 'all') return orders;
@@ -120,32 +129,74 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setSavingConfig(true);
     try {
       const result = await processUploadedQrImage(file);
-      const nextCfg = { ...config, [target]: result.dataUrl };
+      const nextCfg: BillingPaymentConfig = {
+        ...config,
+        [target]: result.dataUrl,
+        updatedAtMs: Date.now(),
+      };
       setConfig(nextCfg);
+
+      if (user) {
+        const saveRes = await saveBillingPaymentConfig(nextCfg, user.uid, user.provider);
+        if (!saveRes.ok) {
+          showToast(saveRes.error || 'QR uploaded locally but failed to sync to cloud.', 'error');
+          return;
+        }
+        if (saveRes.warning) {
+          showToast(saveRes.warning, 'info');
+        }
+      }
 
       if (result.detectedText) {
         showToast(
           lang === 'my'
             ? result.cropped
-              ? 'QR ကုဒ် ဖတ်မိပြီး ကြည်လင်အောင် ဖြတ်တောက်ပေးပြီးပါပြီ။ "QR ဆက်တင်သိမ်းမည်" ကို နှိပ်ပါ။'
-              : 'QR ကုဒ် စစ်မှန်ကြောင်း ဖတ်မိပါပြီ။ "QR ဆက်တင်သိမ်းမည်" ကို နှိပ်ပါ။'
+              ? 'QR ကုဒ် ဖတ်မိပြီး ကြည်လင်အောင် ဖြတ်တောက်၍ System တစ်ခုလုံးသို့ Sync သိမ်းပြီးပါပြီ။'
+              : 'QR ကုဒ် စစ်မှန်ကြောင်း ဖတ်မိပြီး System တစ်ခုလုံးသို့ Sync သိမ်းပြီးပါပြီ။'
             : result.cropped
-            ? 'QR verified & auto-cropped for sharp scanning! Click Save QR Settings.'
-            : 'QR verified! Click Save QR Settings to publish.',
+            ? 'QR verified, auto-cropped, and synced across the system!'
+            : 'QR verified and synced across the system!',
           'success'
         );
       } else {
         showToast(
           lang === 'my'
-            ? 'QR ပုံ တင်ပြီးပါပြီ (ပိုမိုကြည်လင်စေရန် QR အကွက်သီးသန့် Crop ဖြတ်တင်ပေးပါ)။'
-            : 'QR image loaded. Tip: crop closely around the QR square if scan fails.',
-          'info'
+            ? 'QR ပုံ တင်ပြီး System တစ်ခုလုံးသို့ Sync သိမ်းပြီးပါပြီ (ပိုမိုကြည်လင်စေရန် QR အကွက်သီးသန့် Crop ဖြတ်တင်နိုင်ပါသည်)။'
+            : 'QR image uploaded and synced across the system!',
+          'success'
         );
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not load QR image', 'error');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleRemoveQr = async (target: 'kpayQrImage' | 'waveQrImage') => {
+    const nextCfg: BillingPaymentConfig = {
+      ...config,
+      [target]: '',
+      updatedAtMs: Date.now(),
+    };
+    setConfig(nextCfg);
+    if (!user) return;
+    setSavingConfig(true);
+    try {
+      const res = await saveBillingPaymentConfig(nextCfg, user.uid, user.provider);
+      if (!res.ok) {
+        showToast(res.error || 'Failed to remove QR from cloud.', 'error');
+        return;
+      }
+      showToast(
+        lang === 'my' ? 'QR ပုံ ဖယ်ရှားပြီး Sync လုပ်ပြီးပါပြီ။' : 'QR removed and synced.',
+        'info'
+      );
+    } finally {
+      setSavingConfig(false);
     }
   };
 
@@ -160,12 +211,18 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
         return;
       }
       setConfig((prev) => ({ ...prev, updatedAtMs: Date.now() }));
-      showToast(
-        lang === 'my'
-          ? 'KPay / WavePay QR ဆက်တင်များ သိမ်းဆည်းပြီးပါပြီ။'
-          : 'KPay / WavePay QR settings saved.',
-        'success'
-      );
+      if (res.warning) {
+        showToast(res.warning, 'info');
+      } else {
+        showToast(
+          lang === 'my'
+            ? 'KPay / WavePay QR ဆက်တင်များ System တစ်ခုလုံးသို့ Sync သိမ်းပြီးပါပြီ။'
+            : 'KPay / WavePay QR settings saved & synced across the system.',
+          'success'
+        );
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save QR settings', 'error');
     } finally {
       setSavingConfig(false);
     }
@@ -429,8 +486,9 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
                 {config.kpayQrImage && (
                   <button
                     type="button"
-                    onClick={() => setConfig((p) => ({ ...p, kpayQrImage: '' }))}
-                    className="inline-flex items-center gap-1 text-[11px] text-red-600 hover:underline"
+                    disabled={savingConfig}
+                    onClick={() => void handleRemoveQr('kpayQrImage')}
+                    className="inline-flex items-center gap-1 text-[11px] text-red-600 hover:underline disabled:opacity-50"
                   >
                     <Trash2 className="w-3 h-3" />
                     {lang === 'my' ? 'ပုံဖယ်မည်' : 'Remove'}
@@ -483,8 +541,9 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
                 {config.waveQrImage && (
                   <button
                     type="button"
-                    onClick={() => setConfig((p) => ({ ...p, waveQrImage: '' }))}
-                    className="inline-flex items-center gap-1 text-[11px] text-red-600 hover:underline"
+                    disabled={savingConfig}
+                    onClick={() => void handleRemoveQr('waveQrImage')}
+                    className="inline-flex items-center gap-1 text-[11px] text-red-600 hover:underline disabled:opacity-50"
                   >
                     <Trash2 className="w-3 h-3" />
                     {lang === 'my' ? 'ပုံဖယ်မည်' : 'Remove'}

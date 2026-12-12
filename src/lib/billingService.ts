@@ -2,8 +2,10 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -24,6 +26,7 @@ import {
 
 const LOCAL_ORDER_IDS_KEY = 'linpos_my_billing_order_ids_v1';
 const LOCAL_BILLING_CONFIG_KEY = 'linpos_billing_config_v1';
+const BILLING_CONFIG_EVENT = 'linpos:billing-config-updated';
 
 function loadLocalOrderIds(): string[] {
   try {
@@ -169,40 +172,58 @@ function mapSupabaseOrderRow(r: Record<string, unknown>): BillingOrderRecord {
 function pickNewestConfig(candidates: Array<BillingPaymentConfig | null | undefined>): BillingPaymentConfig {
   const valid = candidates.filter((c): c is BillingPaymentConfig => Boolean(c));
   if (valid.length === 0) return { ...DEFAULT_BILLING_PAYMENT_CONFIG };
-  return valid.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0))[0];
+  return valid.sort((a, b) => {
+    const dt = (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
+    if (dt !== 0) return dt;
+    const bHasQr = b.kpayQrImage || b.waveQrImage ? 1 : 0;
+    const aHasQr = a.kpayQrImage || a.waveQrImage ? 1 : 0;
+    return bHasQr - aHasQr;
+  })[0];
+}
+
+function broadcastBillingConfigUpdate(cfg: BillingPaymentConfig): void {
+  saveLocalBillingConfig(cfg);
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent<BillingPaymentConfig>(BILLING_CONFIG_EVENT, { detail: cfg }));
+    } catch {
+      // Ignore event error
+    }
+  }
 }
 
 export async function fetchBillingPaymentConfig(): Promise<BillingPaymentConfig> {
-  const candidates: BillingPaymentConfig[] = [];
   const localCached = loadLocalBillingConfig();
-  if (localCached) candidates.push(localCached);
 
-  try {
-    const resp = await fetch('/api/billing/config');
-    if (resp.ok) {
-      const contentType = resp.headers.get('content-type') || '';
-      if (contentType.includes('application/json')) {
-        const data = (await resp.json()) as { ok?: boolean; config?: Partial<BillingPaymentConfig> };
-        if (data.ok && data.config) {
-          candidates.push(sanitizeConfigObject(data.config));
+  const [apiConfig, sbConfig, fbConfig] = await Promise.all([
+    (async (): Promise<BillingPaymentConfig | null> => {
+      try {
+        const resp = await fetch(`/api/billing/config?_t=${Date.now()}`, {
+          cache: 'no-store',
+        });
+        if (resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
+          const data = (await resp.json()) as { ok?: boolean; config?: Partial<BillingPaymentConfig> };
+          if (data.ok && data.config) {
+            return sanitizeConfigObject(data.config);
+          }
         }
+      } catch {
+        // Ignore API network error
       }
-    }
-  } catch {
-    // Ignore API network error
-  }
+      return null;
+    })(),
 
-  const sb = getClientSupabase();
-  if (sb) {
-    try {
-      const { data, error } = await sb
-        .from('pos_billing_config')
-        .select('*')
-        .eq('id', 'public')
-        .maybeSingle();
-      if (!error && data) {
-        candidates.push(
-          sanitizeConfigObject({
+    (async (): Promise<BillingPaymentConfig | null> => {
+      const sb = getClientSupabase();
+      if (!sb) return null;
+      try {
+        const { data, error } = await sb
+          .from('pos_billing_config')
+          .select('*')
+          .eq('id', 'public')
+          .maybeSingle();
+        if (!error && data) {
+          return sanitizeConfigObject({
             kpayAccountName: String(data.kpay_account_name || ''),
             kpayNumber: String(data.kpay_number || ''),
             kpayQrImage: String(data.kpay_qr_image || ''),
@@ -211,9 +232,8 @@ export async function fetchBillingPaymentConfig(): Promise<BillingPaymentConfig>
             waveQrImage: String(data.wave_qr_image || ''),
             viberPhone: String(data.viber_phone || ''),
             updatedAtMs: data.updated_at ? Date.parse(String(data.updated_at)) || 0 : 0,
-          })
-        );
-      } else {
+          });
+        }
         const { data: shopSlot, error: slotErr } = await sb
           .from('pos_shops')
           .select('receipt_footer,updated_at')
@@ -226,59 +246,212 @@ export async function fetchBillingPaymentConfig(): Promise<BillingPaymentConfig>
           shopSlot.receipt_footer.trim().startsWith('{')
         ) {
           const parsed = JSON.parse(shopSlot.receipt_footer) as Partial<BillingPaymentConfig>;
-          candidates.push(
-            sanitizeConfigObject({
-              ...parsed,
-              updatedAtMs:
-                Number(parsed.updatedAtMs) ||
-                (shopSlot.updated_at ? Date.parse(String(shopSlot.updated_at)) || 0 : 0),
-            })
-          );
+          return sanitizeConfigObject({
+            ...parsed,
+            updatedAtMs:
+              Number(parsed.updatedAtMs) ||
+              (shopSlot.updated_at ? Date.parse(String(shopSlot.updated_at)) || 0 : 0),
+          });
+        }
+      } catch {
+        // Ignore Supabase read miss
+      }
+      return null;
+    })(),
+
+    (async (): Promise<BillingPaymentConfig | null> => {
+      const ref = doc(db, 'billingConfig', 'public');
+      try {
+        const snap = await Promise.race([
+          getDocFromServer(ref),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 4500)),
+        ]);
+        if (snap.exists()) {
+          const d = snap.data();
+          return sanitizeConfigObject({
+            kpayAccountName: String(d.kpayAccountName || ''),
+            kpayNumber: String(d.kpayNumber || ''),
+            kpayQrImage: String(d.kpayQrImage || ''),
+            waveAccountName: String(d.waveAccountName || ''),
+            waveNumber: String(d.waveNumber || ''),
+            waveQrImage: String(d.waveQrImage || ''),
+            viberPhone: String(d.viberPhone || ''),
+            updatedAtMs: timestampToMs(d.updatedAt),
+          });
+        }
+      } catch {
+        try {
+          const snap = await getDoc(ref);
+          if (snap.exists()) {
+            const d = snap.data();
+            return sanitizeConfigObject({
+              kpayAccountName: String(d.kpayAccountName || ''),
+              kpayNumber: String(d.kpayNumber || ''),
+              kpayQrImage: String(d.kpayQrImage || ''),
+              waveAccountName: String(d.waveAccountName || ''),
+              waveNumber: String(d.waveNumber || ''),
+              waveQrImage: String(d.waveQrImage || ''),
+              viberPhone: String(d.viberPhone || ''),
+              updatedAtMs: timestampToMs(d.updatedAt),
+            });
+          }
+        } catch {
+          // Offline / blocked fallback
         }
       }
-    } catch {
-      // Ignore Supabase read miss
-    }
-  }
+      return null;
+    })(),
+  ]);
 
-  try {
-    const snap = await getDoc(doc(db, 'billingConfig', 'public'));
-    if (snap.exists()) {
-      const d = snap.data();
-      candidates.push(
-        sanitizeConfigObject({
-          kpayAccountName: String(d.kpayAccountName || ''),
-          kpayNumber: String(d.kpayNumber || ''),
-          kpayQrImage: String(d.kpayQrImage || ''),
-          waveAccountName: String(d.waveAccountName || ''),
-          waveNumber: String(d.waveNumber || ''),
-          waveQrImage: String(d.waveQrImage || ''),
-          viberPhone: String(d.viberPhone || ''),
-          updatedAtMs: timestampToMs(d.updatedAt),
-        })
-      );
-    }
-  } catch {
-    // Fallback cleanly
-  }
+  const remoteCandidates = [apiConfig, sbConfig, fbConfig].filter(
+    (c): c is BillingPaymentConfig => Boolean(c && ((c.updatedAtMs || 0) > 0 || c.kpayQrImage || c.waveQrImage))
+  );
 
-  const best = pickNewestConfig(candidates);
-  if ((best.updatedAtMs || 0) > (localCached?.updatedAtMs || 0)) {
+  const best =
+    remoteCandidates.length > 0
+      ? pickNewestConfig(remoteCandidates)
+      : pickNewestConfig([localCached, apiConfig, sbConfig, fbConfig]);
+
+  if (remoteCandidates.length > 0) {
+    saveLocalBillingConfig(best);
+  } else if ((best.updatedAtMs || 0) > (localCached?.updatedAtMs || 0)) {
     saveLocalBillingConfig(best);
   }
   return best;
+}
+
+export function subscribeBillingPaymentConfig(
+  onUpdate: (cfg: BillingPaymentConfig) => void
+): () => void {
+  let active = true;
+  let latestMs = loadLocalBillingConfig()?.updatedAtMs || 0;
+
+  const emitIfFresh = (cfg: BillingPaymentConfig, force = false) => {
+    if (!active) return;
+    if (force || (cfg.updatedAtMs || 0) >= latestMs || cfg.kpayQrImage || cfg.waveQrImage) {
+      latestMs = Math.max(latestMs, cfg.updatedAtMs || 0);
+      saveLocalBillingConfig(cfg);
+      onUpdate(cfg);
+    }
+  };
+
+  void fetchBillingPaymentConfig().then((cfg) => {
+    if (active) {
+      latestMs = Math.max(latestMs, cfg.updatedAtMs || 0);
+      onUpdate(cfg);
+    }
+  });
+
+  const handleLocalEvent = (e: Event) => {
+    const custom = e as CustomEvent<BillingPaymentConfig>;
+    if (custom.detail) {
+      emitIfFresh(sanitizeConfigObject(custom.detail), true);
+    }
+  };
+
+  const handleStorageEvent = (e: StorageEvent) => {
+    if (e.key === LOCAL_BILLING_CONFIG_KEY && e.newValue) {
+      try {
+        emitIfFresh(sanitizeConfigObject(JSON.parse(e.newValue) as Partial<BillingPaymentConfig>), true);
+      } catch {
+        // Ignore malformed cache
+      }
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener(BILLING_CONFIG_EVENT, handleLocalEvent);
+    window.addEventListener('storage', handleStorageEvent);
+  }
+
+  let unsubFirestore: (() => void) | null = null;
+  try {
+    unsubFirestore = onSnapshot(
+      doc(db, 'billingConfig', 'public'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const d = snap.data();
+        emitIfFresh(
+          sanitizeConfigObject({
+            kpayAccountName: String(d.kpayAccountName || ''),
+            kpayNumber: String(d.kpayNumber || ''),
+            kpayQrImage: String(d.kpayQrImage || ''),
+            waveAccountName: String(d.waveAccountName || ''),
+            waveNumber: String(d.waveNumber || ''),
+            waveQrImage: String(d.waveQrImage || ''),
+            viberPhone: String(d.viberPhone || ''),
+            updatedAtMs: timestampToMs(d.updatedAt),
+          }),
+          !snap.metadata.fromCache
+        );
+      },
+      () => {
+        // Non-fatal listener fallback (e.g. offline or blocked network)
+      }
+    );
+  } catch {
+    // Ignore Firestore snapshot error
+  }
+
+  const sb = getClientSupabase();
+  let sbChannel: ReturnType<NonNullable<typeof sb>['channel']> | null = null;
+  if (sb) {
+    try {
+      sbChannel = sb
+        .channel(`billing-config-sync-${Math.random().toString(36).slice(2, 8)}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'pos_billing_config', filter: 'id=eq.public' },
+          (payload) => {
+            const d = (payload.new || {}) as Record<string, unknown>;
+            if (!d || Object.keys(d).length === 0) return;
+            emitIfFresh(
+              sanitizeConfigObject({
+                kpayAccountName: String(d.kpay_account_name || ''),
+                kpayNumber: String(d.kpay_number || ''),
+                kpayQrImage: String(d.kpay_qr_image || ''),
+                waveAccountName: String(d.wave_account_name || ''),
+                waveNumber: String(d.wave_number || ''),
+                waveQrImage: String(d.wave_qr_image || ''),
+                viberPhone: String(d.viber_phone || ''),
+                updatedAtMs: d.updated_at ? Date.parse(String(d.updated_at)) || Date.now() : Date.now(),
+              }),
+              true
+            );
+          }
+        )
+        .subscribe();
+    } catch {
+      // Ignore realtime channel failure
+    }
+  }
+
+  return () => {
+    active = false;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(BILLING_CONFIG_EVENT, handleLocalEvent);
+      window.removeEventListener('storage', handleStorageEvent);
+    }
+    if (unsubFirestore) unsubFirestore();
+    if (sb && sbChannel) {
+      void sb.removeChannel(sbChannel);
+    }
+  };
 }
 
 export async function saveBillingPaymentConfig(
   cfg: BillingPaymentConfig,
   adminUid: string,
   provider: 'firebase' | 'supabase'
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; warning?: string }> {
   const nowMs = Date.now();
   const payload = sanitizeConfigObject({ ...cfg, updatedAtMs: nowMs });
-  saveLocalBillingConfig(payload);
+  broadcastBillingConfigUpdate(payload);
 
-  if (provider === 'firebase' && auth.currentUser) {
+  let firestoreSaved = false;
+  let firestoreError = '';
+
+  if (auth.currentUser && auth.currentUser.emailVerified) {
     try {
       await setDoc(doc(db, 'billingConfig', 'public'), {
         kpayAccountName: payload.kpayAccountName,
@@ -288,48 +461,61 @@ export async function saveBillingPaymentConfig(
         waveNumber: payload.waveNumber,
         waveQrImage: payload.waveQrImage,
         viberPhone: payload.viberPhone,
-        updatedBy: adminUid,
+        updatedBy: auth.currentUser.uid,
         updatedAt: serverTimestamp(),
       });
+      firestoreSaved = true;
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'billingConfig/public');
+      firestoreError = err instanceof Error ? err.message : 'Firestore save failed';
+      try {
+        handleFirestoreError(err, OperationType.WRITE, 'billingConfig/public');
+      } catch {
+        // Recorded in console via handleFirestoreError; continue trying Supabase/API
+      }
     }
   }
 
   let supabaseSaved = false;
   let supabaseError = '';
+  let supabaseUsedShopFallback = false;
 
-  if (provider === 'supabase') {
-    const sb = getClientSupabase();
-    if (sb) {
-      const nowIso = new Date(nowMs).toISOString();
-      const { error: cfgErr } = await sb.from('pos_billing_config').upsert({
-        id: 'public',
-        kpay_account_name: payload.kpayAccountName,
-        kpay_number: payload.kpayNumber,
-        kpay_qr_image: payload.kpayQrImage,
-        wave_account_name: payload.waveAccountName,
-        wave_number: payload.waveNumber,
-        wave_qr_image: payload.waveQrImage,
-        viber_phone: payload.viberPhone,
-        updated_by: adminUid,
-        updated_at: nowIso,
-      });
-      if (!cfgErr) {
-        supabaseSaved = true;
-      } else {
-        const { error: fallbackErr } = await sb.from('pos_shops').upsert({
-          owner_id: '__linpos_billing_config__',
-          shop_name: 'Lin Pos System Billing',
-          receipt_footer: JSON.stringify(payload),
+  const sb = getClientSupabase();
+  if (sb) {
+    try {
+      const { data: sess } = await sb.auth.getSession();
+      if (sess?.session?.access_token) {
+        const nowIso = new Date(nowMs).toISOString();
+        const { error: cfgErr } = await sb.from('pos_billing_config').upsert({
+          id: 'public',
+          kpay_account_name: payload.kpayAccountName,
+          kpay_number: payload.kpayNumber,
+          kpay_qr_image: payload.kpayQrImage,
+          wave_account_name: payload.waveAccountName,
+          wave_number: payload.waveNumber,
+          wave_qr_image: payload.waveQrImage,
+          viber_phone: payload.viberPhone,
+          updated_by: adminUid,
           updated_at: nowIso,
         });
-        if (!fallbackErr) {
+        if (!cfgErr) {
           supabaseSaved = true;
         } else {
-          supabaseError = fallbackErr.message || cfgErr.message;
+          const { error: fallbackErr } = await sb.from('pos_shops').upsert({
+            owner_id: '__linpos_billing_config__',
+            shop_name: 'Lin Pos System Billing',
+            receipt_footer: JSON.stringify(payload),
+            updated_at: nowIso,
+          });
+          if (!fallbackErr) {
+            supabaseSaved = true;
+            supabaseUsedShopFallback = true;
+          } else {
+            supabaseError = fallbackErr.message || cfgErr.message;
+          }
         }
       }
+    } catch (err) {
+      supabaseError = err instanceof Error ? err.message : 'Supabase save failed';
     }
   }
 
@@ -356,19 +542,21 @@ export async function saveBillingPaymentConfig(
     serverError = err instanceof Error ? err.message : 'Network error';
   }
 
-  if (provider === 'firebase') {
-    return { ok: true };
-  }
-
-  if (supabaseSaved || serverSaved) {
-    return { ok: true };
+  if (firestoreSaved || supabaseSaved || serverSaved) {
+    const warning =
+      provider === 'supabase' && supabaseUsedShopFallback && !firestoreSaved
+        ? 'pos_billing_config table not found in Supabase — please run the latest supabase_schema.sql so all devices can read QR updates.'
+        : undefined;
+    return { ok: true, warning };
   }
 
   return {
     ok: false,
-    error: supabaseError || serverError || 'Failed to save QR payment settings.',
+    error: firestoreError || supabaseError || serverError || 'Failed to save QR payment settings.',
   };
 }
+
+const BILLING_ORDER_EVENT = 'linpos:billing-order-submitted';
 
 export async function submitBillingOrder(input: {
   ownerId?: string;
@@ -411,6 +599,7 @@ export async function submitBillingOrder(input: {
   };
 
   let createdOrder: BillingOrderRecord | null = null;
+  let serverPersisted = false;
   let serverErr = '';
 
   try {
@@ -424,10 +613,17 @@ export async function submitBillingOrder(input: {
       const serverJson = (await serverResp.json().catch(() => ({}))) as {
         ok?: boolean;
         order?: BillingOrderRecord;
+        persisted?: boolean;
+        dbError?: string;
         error?: string;
       };
       if (serverResp.ok && serverJson.ok && serverJson.order) {
         createdOrder = serverJson.order;
+        if (serverJson.persisted !== false) {
+          serverPersisted = true;
+        } else if (serverJson.dbError) {
+          serverErr = serverJson.dbError;
+        }
       } else if (!serverResp.ok) {
         serverErr = serverJson.error || `HTTP ${serverResp.status}`;
         if (serverResp.status === 400) {
@@ -441,9 +637,10 @@ export async function submitBillingOrder(input: {
 
   const sb = getClientSupabase();
   let sbInserted = false;
+  let sbErr = '';
   if (sb) {
     try {
-      const { error } = await sb.from('pos_billing_orders').upsert({
+      const { error } = await sb.from('pos_billing_orders').insert({
         id: orderId,
         owner_id: fallbackOrder.ownerId,
         package_id: fallbackOrder.packageId,
@@ -465,14 +662,17 @@ export async function submitBillingOrder(input: {
       });
       if (!error) {
         sbInserted = true;
+      } else {
+        sbErr = error.message || '';
       }
-    } catch {
-      // Non-fatal
+    } catch (err) {
+      sbErr = err instanceof Error ? err.message : 'Supabase insert failed';
     }
   }
 
   let fbInserted = false;
-  if (input.provider === 'firebase' && auth.currentUser && auth.currentUser.emailVerified) {
+  let fbErr = '';
+  if (auth.currentUser && auth.currentUser.emailVerified) {
     const uid = auth.currentUser.uid;
     try {
       await setDoc(doc(db, 'billingOrders', orderId), {
@@ -496,40 +696,61 @@ export async function submitBillingOrder(input: {
       });
       fbInserted = true;
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `billingOrders/${orderId}`);
+      fbErr = err instanceof Error ? err.message : 'Firestore write failed';
+      try {
+        handleFirestoreError(err, OperationType.CREATE, `billingOrders/${orderId}`);
+      } catch {
+        // Logged via handleFirestoreError; check cloud persistence flags below
+      }
     }
   }
 
-  if (!createdOrder && !sbInserted && !fbInserted) {
-    return { ok: false, error: serverErr || 'Failed to submit payment order.' };
+  if (!serverPersisted && !sbInserted && !fbInserted) {
+    return { ok: false, error: sbErr || fbErr || serverErr || 'Failed to submit payment order.' };
   }
 
+  const finalOrder = createdOrder || fallbackOrder;
   saveLocalOrderId(orderId);
-  return { ok: true, order: createdOrder || fallbackOrder };
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent<BillingOrderRecord>(BILLING_ORDER_EVENT, { detail: finalOrder }));
+    } catch {
+      // Ignore event error
+    }
+  }
+  return { ok: true, order: finalOrder };
 }
 
-export async function fetchMyBillingOrders(uid?: string, provider?: 'firebase' | 'supabase'): Promise<BillingOrderRecord[]> {
+export async function fetchMyBillingOrders(uid?: string, _provider?: 'firebase' | 'supabase'): Promise<BillingOrderRecord[]> {
   const merged = new Map<string, BillingOrderRecord>();
   const localIds = loadLocalOrderIds();
 
-  if (localIds.length > 0) {
-    try {
-      const resp = await fetch(`/api/billing/orders?ids=${encodeURIComponent(localIds.join(','))}`);
-      if (resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
-        const data = (await resp.json()) as { ok?: boolean; orders?: BillingOrderRecord[] };
-        if (data.ok && Array.isArray(data.orders)) {
-          data.orders.forEach((o) => merged.set(o.id, o));
-        }
-      }
-    } catch {
-      // Ignore network error
-    }
-  }
-
-  if (provider === 'supabase' && uid) {
-    const sb = getClientSupabase();
-    if (sb) {
+  await Promise.all([
+    (async () => {
+      if (localIds.length === 0) return;
       try {
+        const resp = await fetch(
+          `/api/billing/orders?ids=${encodeURIComponent(localIds.join(','))}&_t=${Date.now()}`,
+          { cache: 'no-store' }
+        );
+        if (resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
+          const data = (await resp.json()) as { ok?: boolean; orders?: BillingOrderRecord[] };
+          if (data.ok && Array.isArray(data.orders)) {
+            data.orders.forEach((o) => merged.set(o.id, o));
+          }
+        }
+      } catch {
+        // Ignore network error
+      }
+    })(),
+
+    (async () => {
+      if (!uid) return;
+      const sb = getClientSupabase();
+      if (!sb) return;
+      try {
+        const { data: sess } = await sb.auth.getSession();
+        if (!sess?.session?.access_token) return;
         const { data, error } = await sb
           .from('pos_billing_orders')
           .select('*')
@@ -545,48 +766,57 @@ export async function fetchMyBillingOrders(uid?: string, provider?: 'firebase' |
       } catch {
         // Ignore
       }
-    }
-  }
+    })(),
 
-  if (provider === 'firebase' && uid && auth.currentUser) {
-    try {
-      const q = query(
-        collection(db, 'billingOrders'),
-        where('ownerId', '==', uid),
-        limit(25)
-      );
-      const snap = await getDocs(q);
-      snap.docs.forEach((d) => {
-        merged.set(d.id, mapDocToOrder(d.id, d.data()));
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'billingOrders');
-    }
-  }
+    (async () => {
+      if (!auth.currentUser) return;
+      try {
+        const q = query(
+          collection(db, 'billingOrders'),
+          where('ownerId', '==', auth.currentUser.uid),
+          limit(25)
+        );
+        const snap = await getDocs(q);
+        snap.docs.forEach((d) => {
+          merged.set(d.id, mapDocToOrder(d.id, d.data()));
+        });
+      } catch {
+        // Ignore cross-provider miss
+      }
+    })(),
+  ]);
 
   return Array.from(merged.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
 }
 
-export async function fetchAdminBillingOrders(provider?: 'firebase' | 'supabase'): Promise<BillingOrderRecord[]> {
+export async function fetchAdminBillingOrders(_provider?: 'firebase' | 'supabase'): Promise<BillingOrderRecord[]> {
   const merged = new Map<string, BillingOrderRecord>();
 
-  try {
-    const { headers } = await getAdminAuthHeaders();
-    const resp = await fetch('/api/billing/orders', { headers });
-    if (resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
-      const data = (await resp.json()) as { ok?: boolean; orders?: BillingOrderRecord[] };
-      if (data.ok && Array.isArray(data.orders)) {
-        data.orders.forEach((o) => merged.set(o.id, o));
-      }
-    }
-  } catch {
-    // Ignore
-  }
-
-  if (provider === 'supabase') {
-    const sb = getClientSupabase();
-    if (sb) {
+  await Promise.all([
+    (async () => {
       try {
+        const { headers } = await getAdminAuthHeaders();
+        const resp = await fetch(`/api/billing/orders?_t=${Date.now()}`, {
+          headers,
+          cache: 'no-store',
+        });
+        if (resp.ok && (resp.headers.get('content-type') || '').includes('application/json')) {
+          const data = (await resp.json()) as { ok?: boolean; orders?: BillingOrderRecord[] };
+          if (data.ok && Array.isArray(data.orders)) {
+            data.orders.forEach((o) => merged.set(o.id, o));
+          }
+        }
+      } catch {
+        // Ignore API failure
+      }
+    })(),
+
+    (async () => {
+      const sb = getClientSupabase();
+      if (!sb) return;
+      try {
+        const { data: sess } = await sb.auth.getSession();
+        if (!sess?.session?.access_token) return;
         const { data, error } = await sb
           .from('pos_billing_orders')
           .select('*')
@@ -601,26 +831,138 @@ export async function fetchAdminBillingOrders(provider?: 'firebase' | 'supabase'
       } catch {
         // Ignore
       }
-    }
-  }
+    })(),
 
-  if (provider === 'firebase' && auth.currentUser) {
+    (async () => {
+      if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+      try {
+        const q = query(
+          collection(db, 'billingOrders'),
+          orderBy('createdAt', 'desc'),
+          limit(100)
+        );
+        const snap = await getDocs(q);
+        snap.docs.forEach((d) => {
+          merged.set(d.id, mapDocToOrder(d.id, d.data()));
+        });
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'billingOrders');
+        } catch {
+          // Recorded in console
+        }
+      }
+    })(),
+  ]);
+
+  return Array.from(merged.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+}
+
+export function subscribeAdminBillingOrders(
+  onUpdate: (orders: BillingOrderRecord[]) => void,
+  provider?: 'firebase' | 'supabase'
+): () => void {
+  let active = true;
+  const orderMap = new Map<string, BillingOrderRecord>();
+
+  const emitSorted = () => {
+    if (!active) return;
+    onUpdate(
+      Array.from(orderMap.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+    );
+  };
+
+  const refreshFromCloud = () => {
+    void fetchAdminBillingOrders(provider).then((list) => {
+      if (!active) return;
+      list.forEach((o) => orderMap.set(o.id, o));
+      emitSorted();
+    });
+  };
+
+  refreshFromCloud();
+
+  let unsubFirestore: (() => void) | null = null;
+  if (auth.currentUser && auth.currentUser.emailVerified) {
     try {
       const q = query(
         collection(db, 'billingOrders'),
         orderBy('createdAt', 'desc'),
         limit(100)
       );
-      const snap = await getDocs(q);
-      snap.docs.forEach((d) => {
-        merged.set(d.id, mapDocToOrder(d.id, d.data()));
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'billingOrders');
+      unsubFirestore = onSnapshot(
+        q,
+        (snap) => {
+          snap.docs.forEach((d) => {
+            orderMap.set(d.id, mapDocToOrder(d.id, d.data()));
+          });
+          emitSorted();
+        },
+        () => {
+          // Non-fatal listener error
+        }
+      );
+    } catch {
+      // Ignore snapshot error
     }
   }
 
-  return Array.from(merged.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  const sb = getClientSupabase();
+  let sbChannel: ReturnType<NonNullable<typeof sb>['channel']> | null = null;
+  if (sb) {
+    try {
+      sbChannel = sb
+        .channel(`admin-billing-orders-${Math.random().toString(36).slice(2, 8)}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'pos_billing_orders' },
+          (payload) => {
+            const row = (payload.new || {}) as Record<string, unknown>;
+            if (row && Object.keys(row).length > 0) {
+              const mapped = mapSupabaseOrderRow(row);
+              if (mapped.id) {
+                orderMap.set(mapped.id, mapped);
+                emitSorted();
+                return;
+              }
+            }
+            refreshFromCloud();
+          }
+        )
+        .subscribe();
+    } catch {
+      // Ignore realtime channel error
+    }
+  }
+
+  const onLocalOrder = (e: Event) => {
+    const custom = e as CustomEvent<BillingOrderRecord>;
+    if (custom.detail?.id) {
+      orderMap.set(custom.detail.id, custom.detail);
+      emitSorted();
+    }
+  };
+
+  const onWindowFocus = () => {
+    refreshFromCloud();
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener(BILLING_ORDER_EVENT, onLocalOrder);
+    window.addEventListener('focus', onWindowFocus);
+  }
+
+  return () => {
+    active = false;
+    if (unsubFirestore) unsubFirestore();
+    if (sb && sbChannel) {
+      void sb.removeChannel(sbChannel);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(BILLING_ORDER_EVENT, onLocalOrder);
+      window.removeEventListener('focus', onWindowFocus);
+    }
+  };
 }
 
 export async function updateBillingOrderStatus(options: {
@@ -630,7 +972,7 @@ export async function updateBillingOrderStatus(options: {
   adminNote?: string;
   provider?: 'firebase' | 'supabase';
 }): Promise<{ ok: boolean; error?: string }> {
-  const { order, status, issuedPassCode = '', adminNote = '', provider } = options;
+  const { order, status, issuedPassCode = '', adminNote = '' } = options;
 
   try {
     const { headers } = await getAdminAuthHeaders();
@@ -643,10 +985,11 @@ export async function updateBillingOrderStatus(options: {
     // Continue to cloud DB update
   }
 
-  if (provider === 'supabase') {
-    const sb = getClientSupabase();
-    if (sb) {
-      try {
+  const sb = getClientSupabase();
+  if (sb) {
+    try {
+      const { data: sess } = await sb.auth.getSession();
+      if (sess?.session?.access_token) {
         await sb
           .from('pos_billing_orders')
           .update({
@@ -656,13 +999,13 @@ export async function updateBillingOrderStatus(options: {
             updated_at: new Date().toISOString(),
           })
           .eq('id', order.id);
-      } catch {
-        // Ignore
       }
+    } catch {
+      // Ignore
     }
   }
 
-  if (provider === 'firebase' && auth.currentUser) {
+  if (auth.currentUser && auth.currentUser.emailVerified) {
     try {
       const ref = doc(db, 'billingOrders', order.id);
       const snap = await getDoc(ref);
@@ -675,7 +1018,11 @@ export async function updateBillingOrderStatus(options: {
         });
       }
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `billingOrders/${order.id}`);
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `billingOrders/${order.id}`);
+      } catch {
+        // Logged
+      }
     }
   }
 

@@ -1565,13 +1565,71 @@ async function startServer() {
     }
   }
 
-  app.get('/api/billing/config', async (_req, res) => {
-    const store = readBillingStore();
-    const sbConfig = await readBillingConfigFromSupabase();
-    if (sbConfig && (sbConfig.updatedAtMs || 0) >= (store.config.updatedAtMs || 0)) {
-      return res.json({ ok: true, config: sbConfig });
+  async function readBillingConfigFromFirestore(): Promise<StoredBillingConfig | null> {
+    try {
+      const fbCfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+      if (!fs.existsSync(fbCfgPath)) return null;
+      const fbCfg = JSON.parse(fs.readFileSync(fbCfgPath, 'utf8')) as {
+        projectId?: string;
+        firestoreDatabaseId?: string;
+      };
+      const projectId = (fbCfg.projectId || '').trim();
+      if (!projectId) return null;
+      const databaseId = (fbCfg.firestoreDatabaseId || '(default)').trim() || '(default)';
+      const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        projectId
+      )}/databases/${encodeURIComponent(databaseId)}/documents/billingConfig/public`;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const resp = await fetch(docUrl, { signal: controller.signal });
+        if (!resp.ok) return null;
+        const docJson = (await resp.json()) as {
+          fields?: Record<string, { stringValue?: string; timestampValue?: string }>;
+          updateTime?: string;
+        };
+        const fields = docJson.fields;
+        if (!fields) return null;
+        const tsRaw = fields.updatedAt?.timestampValue || docJson.updateTime || '';
+        const updatedAtMs = tsRaw ? Date.parse(tsRaw) || 0 : 0;
+        return {
+          kpayAccountName:
+            String(fields.kpayAccountName?.stringValue || '').trim().slice(0, 120) ||
+            'Lin Pos System',
+          kpayNumber:
+            String(fields.kpayNumber?.stringValue || '').trim().slice(0, 40) || '09970340032',
+          kpayQrImage: sanitizeQrOrShotDataUrl(fields.kpayQrImage?.stringValue),
+          waveAccountName:
+            String(fields.waveAccountName?.stringValue || '').trim().slice(0, 120) ||
+            'Lin Pos System',
+          waveNumber:
+            String(fields.waveNumber?.stringValue || '').trim().slice(0, 40) || '09970340032',
+          waveQrImage: sanitizeQrOrShotDataUrl(fields.waveQrImage?.stringValue),
+          viberPhone:
+            String(fields.viberPhone?.stringValue || '').trim().slice(0, 40) || '09970340032',
+          updatedAtMs,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      return null;
     }
-    return res.json({ ok: true, config: store.config });
+  }
+
+  app.get('/api/billing/config', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const store = readBillingStore();
+    const [sbConfig, fbConfig] = await Promise.all([
+      readBillingConfigFromSupabase(),
+      readBillingConfigFromFirestore(),
+    ]);
+    const candidates = [store.config, sbConfig, fbConfig].filter(
+      (c): c is StoredBillingConfig => Boolean(c)
+    );
+    const best = candidates.sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0))[0];
+    return res.json({ ok: true, config: best || store.config });
   });
 
   app.put('/api/billing/config', async (req, res) => {
@@ -1608,6 +1666,7 @@ async function startServer() {
   });
 
   app.get('/api/billing/orders', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const store = readBillingStore();
     const authCheck = await verifyAdminBearerToken(req);
     if (authCheck.ok) {
@@ -1763,7 +1822,7 @@ async function startServer() {
     const sb = getServerSupabaseForBilling();
     if (sb) {
       try {
-        await sb.from('pos_billing_orders').upsert({
+        await sb.from('pos_billing_orders').insert({
           id: order.id,
           owner_id: order.ownerId,
           package_id: order.packageId,
@@ -1789,7 +1848,7 @@ async function startServer() {
     }
 
     void notifyTelegramNewBillingOrder(order);
-    return res.json({ ok: true, order });
+    return res.json({ ok: true, order, persisted: true });
   });
 
   app.patch('/api/billing/orders/:id', async (req, res) => {

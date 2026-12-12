@@ -37,6 +37,7 @@ import {
   fetchBillingPaymentConfig,
   fetchMyBillingOrders,
   submitBillingOrder,
+  subscribeBillingPaymentConfig,
 } from '../lib/billingService';
 import { compressProductImageFile } from '../lib/imageUtils';
 import { downloadQrImage } from '../lib/qrCode';
@@ -99,7 +100,7 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
     setCustomerEmail((prev) => prev || user?.email || '');
 
     let active = true;
-    void fetchBillingPaymentConfig().then((cfg) => {
+    const unsubscribeConfig = subscribeBillingPaymentConfig((cfg) => {
       if (active) setPaymentConfig(cfg);
     });
     void fetchMyBillingOrders(user?.uid, user?.provider).then((orders) => {
@@ -107,6 +108,7 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
     });
     return () => {
       active = false;
+      unsubscribeConfig();
     };
   }, [open, shop.shopName, shop.phone, user?.displayName, user?.email, user?.uid, user?.provider]);
 

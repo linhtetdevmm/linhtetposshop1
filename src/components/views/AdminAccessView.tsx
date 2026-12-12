@@ -65,7 +65,7 @@ import {
   type UserLicense,
 } from '../../types/pos';
 import { usePos } from '../../context/PosContext';
-import { fetchAdminBillingOrders } from '../../lib/billingService';
+import { subscribeAdminBillingOrders } from '../../lib/billingService';
 import { AdminBillingTab } from './AdminBillingTab';
 
 interface AdminAccessViewProps {
@@ -267,16 +267,9 @@ export const AdminAccessView: React.FC<AdminAccessViewProps> = ({ onNavigate }) 
 
   useEffect(() => {
     if (!isAdmin || !user) return;
-    let active = true;
-    fetchAdminBillingOrders(user.provider)
-      .then((list) => {
-        if (!active) return;
-        setPendingBillingCount(list.filter((o) => o.status === 'pending').length);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
+    return subscribeAdminBillingOrders((list) => {
+      setPendingBillingCount(list.filter((o) => o.status === 'pending').length);
+    }, user.provider);
   }, [isAdmin, user]);
 
   const nowMs = Date.now();

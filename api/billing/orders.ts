@@ -201,6 +201,7 @@ async function notifyTelegram(order: ReturnType<typeof mapRowToOrder>) {
 }
 
 export default async function handler(req: VercelReq, res: VercelRes) {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   const { url, key, isServiceRole } = getSupabaseEnv();
 
   if (req.method === 'GET') {
@@ -224,7 +225,11 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         .order('created_at', { ascending: false })
         .limit(100);
       if (error || !Array.isArray(data)) {
-        return res.status(200).json({ ok: true, orders: [] });
+        return res.status(200).json({
+          ok: true,
+          orders: [],
+          dbError: error?.message || '',
+        });
       }
       return res.status(200).json({ ok: true, orders: data.map((r) => mapRowToOrder(r as Record<string, unknown>)) });
     }
@@ -308,9 +313,11 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       updatedAtMs: nowMs,
     };
 
+    let persisted = false;
+    let dbError = '';
     if (url && key) {
       const sb = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-      await sb.from('pos_billing_orders').upsert({
+      const { error: insertErr } = await sb.from('pos_billing_orders').insert({
         id,
         owner_id: ownerId,
         package_id: packageId,
@@ -330,10 +337,15 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         created_at: new Date(nowMs).toISOString(),
         updated_at: new Date(nowMs).toISOString(),
       });
+      if (!insertErr) {
+        persisted = true;
+      } else {
+        dbError = insertErr.message || 'Could not insert order into Supabase';
+      }
     }
 
     await notifyTelegram(order);
-    return res.status(200).json({ ok: true, order });
+    return res.status(200).json({ ok: true, order, persisted, dbError });
   }
 
   return res.status(405).json({ ok: false, error: 'Method not allowed' });
