@@ -41,7 +41,7 @@ import {
   saveBillingPaymentConfig,
   updateBillingOrderStatus,
 } from '../../lib/billingService';
-import { compressProductImageFile } from '../../lib/imageUtils';
+import { processUploadedQrImage } from '../../lib/qrCode';
 import {
   clampNumber,
   clampString,
@@ -121,8 +121,29 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
     e.target.value = '';
     if (!file) return;
     try {
-      const dataUrl = await compressProductImageFile(file, 540, 0.84);
-      setConfig((prev) => ({ ...prev, [target]: dataUrl }));
+      const result = await processUploadedQrImage(file);
+      const nextCfg = { ...config, [target]: result.dataUrl };
+      setConfig(nextCfg);
+
+      if (result.detectedText) {
+        showToast(
+          lang === 'my'
+            ? result.cropped
+              ? 'QR ကုဒ် ဖတ်မိပြီး ကြည်လင်အောင် ဖြတ်တောက်ပေးပြီးပါပြီ။ "QR ဆက်တင်သိမ်းမည်" ကို နှိပ်ပါ။'
+              : 'QR ကုဒ် စစ်မှန်ကြောင်း ဖတ်မိပါပြီ။ "QR ဆက်တင်သိမ်းမည်" ကို နှိပ်ပါ။'
+            : result.cropped
+            ? 'QR verified & auto-cropped for sharp scanning! Click Save QR Settings.'
+            : 'QR verified! Click Save QR Settings to publish.',
+          'success'
+        );
+      } else {
+        showToast(
+          lang === 'my'
+            ? 'QR ပုံ တင်ပြီးပါပြီ (ပိုမိုကြည်လင်စေရန် QR အကွက်သီးသန့် Crop ဖြတ်တင်ပေးပါ)။'
+            : 'QR image loaded. Tip: crop closely around the QR square if scan fails.',
+          'info'
+        );
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not load QR image', 'error');
     }
@@ -487,8 +508,8 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
             />
             <p className="text-[11px] text-titanium-500 dark:text-titanium-400 leading-relaxed">
               {lang === 'my'
-                ? 'KPay/Wave QR ပုံမတင်ထားပါက ဖုန်းနံပါတ်အပေါ်အခြေခံ၍ Auto QR ကို Customer များထံ ပြသပေးပါမည်။'
-                : 'If no custom QR image is uploaded, customers automatically see a scannable QR built from your phone number.'}
+                ? 'KBZPay / WavePay App ထဲမှ "Receive QR" Screenshot ကို တိုက်ရိုက်တင်ပေးပါ (စနစ်မှ QR အကွက်ကို အလိုအလျောက် ကြည်လင်အောင် ဖြတ်တောက်ပေးပါမည်)။ QR ပုံမတင်သေးပါက ဖုန်းနံပါတ်ဖြင့် တိုက်ရိုက်ငွေလွှဲရန် ပြသပေးပါမည်။'
+                : 'Upload your Receive QR screenshot from KBZPay or WavePay — the app automatically crops and verifies the QR square. If no QR is uploaded, customers see your direct transfer phone number.'}
             </p>
           </div>
         </div>

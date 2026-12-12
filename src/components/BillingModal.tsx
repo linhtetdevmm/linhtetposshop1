@@ -39,7 +39,7 @@ import {
   submitBillingOrder,
 } from '../lib/billingService';
 import { compressProductImageFile } from '../lib/imageUtils';
-import { downloadQrImage, generateQrSvgMarkup } from '../lib/qrCode';
+import { downloadQrImage } from '../lib/qrCode';
 import { PricingTable, type PricingPlan } from './ui/pricing-table';
 import { VitraPricing, type VitraPlan } from './ui/vitra-glass-pricing';
 
@@ -200,9 +200,6 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
         name: paymentConfig.kpayAccountName || 'Lin Pos System',
         number: paymentConfig.kpayNumber || '09970340032',
         qrImage: paymentConfig.kpayQrImage || '',
-        payload: `KBZPAY|${paymentConfig.kpayNumber || '09970340032'}|${
-          paymentConfig.kpayAccountName || 'Lin Pos System'
-        }|${selectedPkg.priceMmk}MMK`,
       };
     }
     return {
@@ -210,16 +207,8 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
       name: paymentConfig.waveAccountName || 'Lin Pos System',
       number: paymentConfig.waveNumber || '09970340032',
       qrImage: paymentConfig.waveQrImage || '',
-      payload: `WAVEPAY|${paymentConfig.waveNumber || '09970340032'}|${
-        paymentConfig.waveAccountName || 'Lin Pos System'
-      }|${selectedPkg.priceMmk}MMK`,
     };
-  }, [paymentMethod, paymentConfig, selectedPkg.priceMmk]);
-
-  const generatedQrSvg = useMemo(
-    () => (activeAccount.qrImage ? '' : generateQrSvgMarkup(activeAccount.payload, 220)),
-    [activeAccount.qrImage, activeAccount.payload]
-  );
+  }, [paymentMethod, paymentConfig]);
 
   if (!open) return null;
 
@@ -739,7 +728,7 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
                       </button>
                     </div>
 
-                    {/* QR Display Box */}
+                    {/* QR Display / Direct Account Box */}
                     <div
                       className={`rounded-2xl p-4 border text-center space-y-3 ${
                         paymentMethod === 'kbzpay'
@@ -751,20 +740,31 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
                         {activeAccount.label} · {activeAccount.name}
                       </div>
 
-                      <div className="mx-auto w-48 h-48 sm:w-52 sm:h-52 rounded-2xl bg-white p-2.5 border border-titanium-200 shadow-sm flex items-center justify-center overflow-hidden">
-                        {activeAccount.qrImage ? (
+                      {activeAccount.qrImage ? (
+                        <div className="mx-auto w-52 h-52 sm:w-56 sm:h-56 rounded-2xl bg-white p-3 border border-titanium-200 shadow-sm flex items-center justify-center overflow-hidden">
                           <img
                             src={activeAccount.qrImage}
                             alt={`${activeAccount.label} QR`}
                             className="w-full h-full object-contain"
                           />
-                        ) : (
-                          <div
-                            className="w-full h-full"
-                            dangerouslySetInnerHTML={{ __html: generatedQrSvg }}
-                          />
-                        )}
-                      </div>
+                        </div>
+                      ) : (
+                        <div className="mx-auto max-w-xs rounded-2xl bg-white dark:bg-titanium-900 p-4 border border-dashed border-titanium-300 dark:border-titanium-700 space-y-2.5">
+                          <div className="mx-auto w-11 h-11 rounded-xl bg-burgundy-50 dark:bg-burgundy-950/60 text-burgundy-700 dark:text-burgundy-300 flex items-center justify-center">
+                            <Phone className="w-5 h-5" />
+                          </div>
+                          <div className="text-xs font-bold text-titanium-900 dark:text-titanium-50">
+                            {lang === 'my'
+                              ? 'ဖုန်းနံပါတ်ဖြင့် တိုက်ရိုက် ငွေလွှဲပေးပါ'
+                              : 'Transfer Directly via Phone Number'}
+                          </div>
+                          <p className="text-[11px] text-titanium-500 dark:text-titanium-400 leading-relaxed">
+                            {lang === 'my'
+                              ? `${activeAccount.label} App မှ "Transfer / ငွေလွှဲ" ထဲဝင်၍ အောက်ပါဖုန်းနံပါတ်သို့ ငွေလွှဲပေးပါ (Admin မှ QR ပုံ တင်ပြီးပါက ဤနေရာတွင် QR ပေါ်လာပါမည်)။`
+                              : `Open ${activeAccount.label} → Transfer and send to the account number below. (Official QR appears here once uploaded by Admin.)`}
+                          </p>
+                        </div>
+                      )}
 
                       <div className="flex flex-wrap items-center justify-center gap-2">
                         <button
@@ -791,29 +791,52 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
                         <button
                           type="button"
                           onClick={() =>
-                            downloadQrImage({
-                              filename: `linpos-${paymentMethod}-qr.png`,
-                              customImageUrl: activeAccount.qrImage || undefined,
-                              payload: activeAccount.payload,
-                              title: `${activeAccount.label} (${selectedPkg.priceMmk.toLocaleString(
-                                'en-US'
-                              )} MMK)`,
-                              accountLine: `${activeAccount.name} · ${activeAccount.number}`,
-                            })
+                            copyValue(
+                              'pay-amount',
+                              String(selectedPkg.priceMmk),
+                              lang === 'my'
+                                ? `ငွေပမာဏ (${selectedPkg.priceMmk.toLocaleString('en-US')} mmk) ကို ကူးယူပြီးပါပြီ။`
+                                : `Copied amount (${selectedPkg.priceMmk.toLocaleString('en-US')} mmk).`
+                            )
                           }
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-titanium-800 border border-titanium-200 dark:border-titanium-700 text-xs font-semibold text-titanium-700 dark:text-titanium-200 hover:border-burgundy-500"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-titanium-800 border border-titanium-200 dark:border-titanium-700 text-xs font-mono-num font-bold text-burgundy-700 dark:text-burgundy-300 hover:border-burgundy-500"
                         >
-                          <Download className="w-3.5 h-3.5" />
-                          {lang === 'my' ? 'QR သိမ်းမည်' : 'Save QR'}
+                          <span>{selectedPkg.priceMmk.toLocaleString('en-US')} mmk</span>
+                          {copiedKey === 'pay-amount' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5 opacity-70" />
+                          )}
                         </button>
+
+                        {activeAccount.qrImage && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadQrImage({
+                                filename: `linpos-${paymentMethod}-qr.png`,
+                                customImageUrl: activeAccount.qrImage,
+                                payload: activeAccount.number,
+                                title: `${activeAccount.label} (${selectedPkg.priceMmk.toLocaleString(
+                                  'en-US'
+                                )} MMK)`,
+                                accountLine: `${activeAccount.name} · ${activeAccount.number}`,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-titanium-800 border border-titanium-200 dark:border-titanium-700 text-xs font-semibold text-titanium-700 dark:text-titanium-200 hover:border-burgundy-500"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            {lang === 'my' ? 'QR သိမ်းမည်' : 'Save QR'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
 
                   <p className="text-[11px] text-titanium-500 dark:text-titanium-400 leading-relaxed text-center">
                     {lang === 'my'
-                      ? 'QR ကို Scan ဖတ်၍ ငွေလွှဲပြီးပါက ညာဘက်တွင် လုပ်ငန်းစဉ်နံပါတ် ၆ လုံးနှင့် Screenshot ပုံ ထည့်ပေးပို့ပါ။'
-                      : 'Scan or save the QR to pay, then submit your 6-digit Transaction ID & payment screenshot.'}
+                      ? 'ငွေလွှဲပြီးပါက ညာဘက်တွင် လုပ်ငန်းစဉ်နံပါတ် ၆ လုံးနှင့် Screenshot ပုံ ထည့်ပေးပို့ပါ။'
+                      : 'After transferring, submit your 6-digit Transaction ID & payment screenshot on the right.'}
                   </p>
                 </>
               )}
