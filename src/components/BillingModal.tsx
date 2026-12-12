@@ -9,6 +9,7 @@ import {
   Download,
   ImagePlus,
   KeyRound,
+  LayoutGrid,
   Phone,
   QrCode,
   RefreshCw,
@@ -39,6 +40,7 @@ import {
 } from '../lib/billingService';
 import { compressProductImageFile } from '../lib/imageUtils';
 import { downloadQrImage, generateQrSvgMarkup } from '../lib/qrCode';
+import { PricingTable, type PricingPlan } from './ui/pricing-table';
 import { VitraPricing, type VitraPlan } from './ui/vitra-glass-pricing';
 
 interface BillingModalProps {
@@ -65,6 +67,7 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
   } = usePos();
 
   const [selectedPkgId, setSelectedPkgId] = useState<string>('pkg_3m_15d');
+  const [pricingView, setPricingView] = useState<'table' | 'glass'>('table');
   const [paymentMethod, setPaymentMethod] = useState<'kbzpay' | 'wavepay'>('kbzpay');
   const [paymentConfig, setPaymentConfig] = useState<BillingPaymentConfig>(
     DEFAULT_BILLING_PAYMENT_CONFIG
@@ -136,6 +139,53 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
     }));
   }, [lang]);
 
+  const pricingTablePlans = useMemo<PricingPlan[]>(() => {
+    return LIN_POS_PACKAGES.map((pkg) => {
+      const isSelected = pkg.id === selectedPkgId;
+      return {
+        id: pkg.id,
+        name: lang === 'my' ? pkg.titleMy : pkg.titleEn,
+        description: lang === 'my' ? pkg.baseLabelMy : pkg.baseLabelEn,
+        badge: isSelected
+          ? lang === 'my'
+            ? 'ရွေးချယ်ထားသည်'
+            : 'Selected'
+          : pkg.popular
+          ? lang === 'my'
+            ? 'အတန်ဆုံး'
+            : 'Best Value'
+          : lang === 'my'
+          ? pkg.bonusLabelMy
+          : pkg.bonusLabelEn,
+        periodLabel: pkg.isTrial
+          ? lang === 'my'
+            ? '/ ၃၀ ရက် အခမဲ့'
+            : '/ 30 days free'
+          : lang === 'my'
+          ? `/ ${pkg.totalDays} ရက်`
+          : `/ ${pkg.totalDays} days`,
+        priceCaption: pkg.isTrial
+          ? lang === 'my'
+            ? 'ပထမ ၁ လ အခမဲ့ စမ်းသုံးခွင့်'
+            : 'First Month FREE Trial'
+          : lang === 'my'
+          ? `${pkg.bonusLabelMy} · တစ်ကြိမ်ပေးချေရုံ`
+          : `${pkg.bonusLabelEn} · One-time payment`,
+        monthly: pkg.priceMmk,
+        yearly: pkg.priceMmk,
+        featured: isSelected,
+        ctaLabel: isSelected
+          ? lang === 'my'
+            ? 'ရွေးချယ်ပြီး · အောက်တွင် ငွေချေပါ'
+            : 'Selected · Pay Below'
+          : lang === 'my'
+          ? 'ဤ Package ကို ဝယ်မည်'
+          : 'Select & Pay',
+        features: lang === 'my' ? pkg.featuresMy : pkg.featuresEn,
+      };
+    });
+  }, [lang, selectedPkgId]);
+
   const selectedPkg = useMemo(
     () => LIN_POS_PACKAGES.find((p) => p.id === selectedPkgId) || LIN_POS_PACKAGES[3],
     [selectedPkgId]
@@ -187,12 +237,16 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
     }
   };
 
-  const handleSelectPlan = (plan: VitraPlan) => {
-    setSelectedPkgId(plan.id);
+  const handleSelectPlanId = (planId: string) => {
+    setSelectedPkgId(planId);
     setSubmittedOrder(null);
     window.setTimeout(() => {
       checkoutPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }, 120);
+  };
+
+  const handleSelectPlan = (plan: VitraPlan) => {
+    handleSelectPlanId(plan.id);
   };
 
   const handlePickScreenshot = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -553,18 +607,68 @@ export const BillingModal: React.FC<BillingModalProps> = ({ open, onClose }) => 
             </div>
           </div>
 
-          {/* Vitra Glass Pricing Grid (6 Poster Packages: Free Trial + 5 Paid Plans) */}
-          <VitraPricing
-            plans={vitraPlans}
-            showBillingToggle={false}
-            selectedId={selectedPkgId}
-            currency="mmk"
-            currencyPosition="suffix"
-            ctaLabel={lang === 'my' ? 'ဤ Package ကို ဝယ်မည်' : 'Select & Pay'}
-            popularLabel={lang === 'my' ? 'အတန်ဆုံး' : 'Best Value'}
-            selectedLabel={lang === 'my' ? 'ရွေးချယ်ပြီး' : 'Selected'}
-            onSelect={handleSelectPlan}
-          />
+          {/* Package Selection View Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-titanium-900 dark:text-titanium-50">
+                {lang === 'my'
+                  ? 'သင့်လုပ်ငန်းအတွက် Package ရွေးချယ်ပါ (၆ မျိုး)'
+                  : 'Choose Your Lin Pos System Package (6 Plans)'}
+              </h3>
+              <p className="text-[11px] text-titanium-500 dark:text-titanium-400">
+                {lang === 'my'
+                  ? 'Package တစ်ခုခုကို နှိပ်ရွေးပြီး အောက်တွင် KBZPay / WavePay ဖြင့် ချက်ချင်း ငွေချေနိုင်ပါသည်။'
+                  : 'Select a package below and pay via KBZPay or WavePay QR.'}
+              </p>
+            </div>
+            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-titanium-100 dark:bg-titanium-800 border border-titanium-200 dark:border-titanium-700 text-xs">
+              <button
+                type="button"
+                onClick={() => setPricingView('table')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-colors ${
+                  pricingView === 'table'
+                    ? 'bg-white dark:bg-titanium-900 text-burgundy-800 dark:text-burgundy-200 shadow-xs'
+                    : 'text-titanium-600 dark:text-titanium-400 hover:text-titanium-900 dark:hover:text-titanium-100'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                {lang === 'my' ? 'ဇယားပုံစံ' : 'Pricing Table'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPricingView('glass')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition-colors ${
+                  pricingView === 'glass'
+                    ? 'bg-white dark:bg-titanium-900 text-burgundy-800 dark:text-burgundy-200 shadow-xs'
+                    : 'text-titanium-600 dark:text-titanium-400 hover:text-titanium-900 dark:hover:text-titanium-100'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {lang === 'my' ? 'Glass ကတ်' : 'Glass Cards'}
+              </button>
+            </div>
+          </div>
+
+          {pricingView === 'table' ? (
+            <PricingTable
+              plans={pricingTablePlans}
+              currency="mmk"
+              showToggle={false}
+              onSelect={(planId) => handleSelectPlanId(planId)}
+            />
+          ) : (
+            <VitraPricing
+              plans={vitraPlans}
+              showBillingToggle={false}
+              selectedId={selectedPkgId}
+              currency="mmk"
+              currencyPosition="suffix"
+              ctaLabel={lang === 'my' ? 'ဤ Package ကို ဝယ်မည်' : 'Select & Pay'}
+              popularLabel={lang === 'my' ? 'အတန်ဆုံး' : 'Best Value'}
+              selectedLabel={lang === 'my' ? 'ရွေးချယ်ပြီး' : 'Selected'}
+              onSelect={handleSelectPlan}
+            />
+          )}
 
           {/* KPay / WavePay QR Checkout + 6-Digit Tx Ref + Screenshot Upload */}
           <div

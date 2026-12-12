@@ -138,6 +138,7 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
         showToast(res.error || 'Failed to save QR settings', 'error');
         return;
       }
+      setConfig((prev) => ({ ...prev, updatedAtMs: Date.now() }));
       showToast(
         lang === 'my'
           ? 'KPay / WavePay QR ဆက်တင်များ သိမ်းဆည်းပြီးပါပြီ။'

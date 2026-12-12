@@ -431,3 +431,77 @@ CREATE POLICY "shwepos_admin_licenses" ON pos_user_licenses
 CREATE POLICY "shwepos_user_read_own_license" ON pos_user_licenses
   FOR SELECT TO authenticated
   USING (user_id = auth.uid()::text);
+
+-- 6. Billing Merchant QR Config & Subscription Payment Orders
+CREATE TABLE IF NOT EXISTS pos_billing_config (
+  id TEXT PRIMARY KEY DEFAULT 'public',
+  kpay_account_name TEXT NOT NULL DEFAULT 'Lin Pos System',
+  kpay_number TEXT NOT NULL DEFAULT '09970340032',
+  kpay_qr_image TEXT DEFAULT '',
+  wave_account_name TEXT NOT NULL DEFAULT 'Lin Pos System',
+  wave_number TEXT NOT NULL DEFAULT '09970340032',
+  wave_qr_image TEXT DEFAULT '',
+  viber_phone TEXT NOT NULL DEFAULT '09970340032',
+  updated_by TEXT DEFAULT '',
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS pos_billing_orders (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL DEFAULT 'guest',
+  package_id TEXT NOT NULL,
+  package_name TEXT NOT NULL,
+  duration_days INTEGER NOT NULL DEFAULT 30,
+  amount_mmk NUMERIC NOT NULL DEFAULT 0,
+  payment_method TEXT NOT NULL CHECK (payment_method IN ('free_trial', 'kbzpay', 'wavepay')),
+  transaction_ref TEXT DEFAULT '',
+  screenshot_url TEXT DEFAULT '',
+  customer_name TEXT DEFAULT '',
+  customer_phone TEXT DEFAULT '',
+  customer_email TEXT DEFAULT '',
+  current_pass_code TEXT DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  issued_pass_code TEXT DEFAULT '',
+  admin_note TEXT DEFAULT '',
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+ALTER TABLE pos_billing_config ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pos_billing_orders ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE pos_billing_config, pos_billing_orders FROM anon;
+GRANT SELECT ON TABLE pos_billing_config TO anon, authenticated;
+GRANT ALL ON TABLE pos_billing_config TO authenticated;
+GRANT INSERT ON TABLE pos_billing_orders TO anon, authenticated;
+GRANT SELECT ON TABLE pos_billing_orders TO authenticated;
+GRANT ALL ON TABLE pos_billing_orders TO authenticated;
+
+DROP POLICY IF EXISTS "shwepos_public_read_billing_config" ON pos_billing_config;
+DROP POLICY IF EXISTS "shwepos_admin_write_billing_config" ON pos_billing_config;
+DROP POLICY IF EXISTS "shwepos_insert_billing_orders" ON pos_billing_orders;
+DROP POLICY IF EXISTS "shwepos_read_billing_orders" ON pos_billing_orders;
+DROP POLICY IF EXISTS "shwepos_admin_manage_billing_orders" ON pos_billing_orders;
+
+CREATE POLICY "shwepos_public_read_billing_config" ON pos_billing_config
+  FOR SELECT TO anon, authenticated
+  USING (id = 'public' OR public.is_shwepos_admin());
+
+CREATE POLICY "shwepos_admin_write_billing_config" ON pos_billing_config
+  FOR ALL TO authenticated
+  USING (public.is_shwepos_admin())
+  WITH CHECK (public.is_shwepos_admin());
+
+CREATE POLICY "shwepos_insert_billing_orders" ON pos_billing_orders
+  FOR INSERT TO anon, authenticated
+  WITH CHECK (status = 'pending');
+
+CREATE POLICY "shwepos_read_billing_orders" ON pos_billing_orders
+  FOR SELECT TO authenticated
+  USING (public.is_shwepos_admin() OR owner_id = auth.uid()::text);
+
+CREATE POLICY "shwepos_admin_manage_billing_orders" ON pos_billing_orders
+  FOR UPDATE TO authenticated
+  USING (public.is_shwepos_admin())
+  WITH CHECK (public.is_shwepos_admin());
+

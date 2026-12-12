@@ -1319,7 +1319,9 @@ async function startServer() {
     }
   }
 
-  async function verifyAdminBearerToken(req: express.Request): Promise<{ ok: boolean; email?: string }> {
+  async function verifyAdminBearerToken(
+    req: express.Request
+  ): Promise<{ ok: boolean; email?: string; token?: string; provider?: 'supabase' | 'firebase' }> {
     const authHeader = req.headers.authorization || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     if (!token) return { ok: false };
@@ -1327,17 +1329,16 @@ async function startServer() {
     const provider = String(req.headers['x-auth-provider'] || '').toLowerCase();
 
     if (provider !== 'firebase') {
-      const { url } = getSupabaseConfig();
-      const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-      if (url && serviceRoleKey) {
+      const { url, key } = getSupabaseConfig();
+      if (url && key) {
         try {
-          const supabaseAdmin = createClient(url, serviceRoleKey, {
+          const sb = createClient(url, key, {
             auth: { persistSession: false, autoRefreshToken: false },
           });
-          const { data } = await supabaseAdmin.auth.getUser(token);
+          const { data } = await sb.auth.getUser(token);
           const email = (data?.user?.email || '').trim().toLowerCase();
           if (email === 'loveking20178@gmail.com') {
-            return { ok: true, email };
+            return { ok: true, email, token, provider: 'supabase' };
           }
         } catch {
           // Try Firebase fallback
@@ -1370,7 +1371,7 @@ async function startServer() {
               first.emailVerified === true &&
               (first.email || '').trim().toLowerCase() === 'loveking20178@gmail.com'
             ) {
-              return { ok: true, email: first.email };
+              return { ok: true, email: first.email, token, provider: 'firebase' };
             }
           }
         }
@@ -1380,6 +1381,113 @@ async function startServer() {
     }
 
     return { ok: false };
+  }
+
+  function getServerSupabaseForBilling(userJwt?: string) {
+    const { url, key } = getSupabaseConfig();
+    if (!url || !key) return null;
+    const isServiceRole = Boolean(
+      process.env.SUPABASE_SERVICE_ROLE_KEY &&
+        key === process.env.SUPABASE_SERVICE_ROLE_KEY.trim()
+    );
+    return createClient(url, key, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      ...(userJwt && !isServiceRole
+        ? { global: { headers: { Authorization: `Bearer ${userJwt}` } } }
+        : {}),
+    });
+  }
+
+  async function readBillingConfigFromSupabase(
+    userJwt?: string
+  ): Promise<StoredBillingConfig | null> {
+    const sb = getServerSupabaseForBilling(userJwt);
+    if (!sb) return null;
+    try {
+      const { data, error } = await sb
+        .from('pos_billing_config')
+        .select('*')
+        .eq('id', 'public')
+        .maybeSingle();
+      if (!error && data) {
+        return {
+          kpayAccountName: String(data.kpay_account_name || 'Lin Pos System'),
+          kpayNumber: String(data.kpay_number || '09970340032'),
+          kpayQrImage: sanitizeQrOrShotDataUrl(data.kpay_qr_image),
+          waveAccountName: String(data.wave_account_name || 'Lin Pos System'),
+          waveNumber: String(data.wave_number || '09970340032'),
+          waveQrImage: sanitizeQrOrShotDataUrl(data.wave_qr_image),
+          viberPhone: String(data.viber_phone || '09970340032'),
+          updatedAtMs: data.updated_at ? Date.parse(String(data.updated_at)) || 0 : 0,
+        };
+      }
+    } catch {
+      // Fallback to pos_shops config slot below
+    }
+
+    try {
+      const { data, error } = await sb
+        .from('pos_shops')
+        .select('receipt_footer,updated_at')
+        .eq('owner_id', '__linpos_billing_config__')
+        .maybeSingle();
+      if (!error && data && typeof data.receipt_footer === 'string' && data.receipt_footer.trim().startsWith('{')) {
+        const parsed = JSON.parse(data.receipt_footer) as Partial<StoredBillingConfig>;
+        return {
+          kpayAccountName: String(parsed.kpayAccountName || 'Lin Pos System'),
+          kpayNumber: String(parsed.kpayNumber || '09970340032'),
+          kpayQrImage: sanitizeQrOrShotDataUrl(parsed.kpayQrImage),
+          waveAccountName: String(parsed.waveAccountName || 'Lin Pos System'),
+          waveNumber: String(parsed.waveNumber || '09970340032'),
+          waveQrImage: sanitizeQrOrShotDataUrl(parsed.waveQrImage),
+          viberPhone: String(parsed.viberPhone || '09970340032'),
+          updatedAtMs:
+            Number(parsed.updatedAtMs) ||
+            (data.updated_at ? Date.parse(String(data.updated_at)) || 0 : 0),
+        };
+      }
+    } catch {
+      // Ignore fallback miss
+    }
+
+    return null;
+  }
+
+  async function writeBillingConfigToSupabase(
+    cfg: StoredBillingConfig,
+    adminEmail: string,
+    userJwt?: string
+  ): Promise<void> {
+    const sb = getServerSupabaseForBilling(userJwt);
+    if (!sb) return;
+    try {
+      const { error } = await sb.from('pos_billing_config').upsert({
+        id: 'public',
+        kpay_account_name: cfg.kpayAccountName,
+        kpay_number: cfg.kpayNumber,
+        kpay_qr_image: cfg.kpayQrImage,
+        wave_account_name: cfg.waveAccountName,
+        wave_number: cfg.waveNumber,
+        wave_qr_image: cfg.waveQrImage,
+        viber_phone: cfg.viberPhone,
+        updated_by: adminEmail,
+        updated_at: new Date(cfg.updatedAtMs || Date.now()).toISOString(),
+      });
+      if (!error) return;
+    } catch {
+      // Fallback below
+    }
+
+    try {
+      await sb.from('pos_shops').upsert({
+        owner_id: '__linpos_billing_config__',
+        shop_name: 'Lin Pos System Billing',
+        receipt_footer: JSON.stringify(cfg),
+        updated_at: new Date(cfg.updatedAtMs || Date.now()).toISOString(),
+      });
+    } catch {
+      // Non-fatal
+    }
   }
 
   function sanitizeQrOrShotDataUrl(raw: unknown): string {
@@ -1457,8 +1565,12 @@ async function startServer() {
     }
   }
 
-  app.get('/api/billing/config', (_req, res) => {
+  app.get('/api/billing/config', async (_req, res) => {
     const store = readBillingStore();
+    const sbConfig = await readBillingConfigFromSupabase();
+    if (sbConfig && (sbConfig.updatedAtMs || 0) >= (store.config.updatedAtMs || 0)) {
+      return res.json({ ok: true, config: sbConfig });
+    }
     return res.json({ ok: true, config: store.config });
   });
 
@@ -1487,6 +1599,11 @@ async function startServer() {
       updatedAtMs: Date.now(),
     };
     writeBillingStore({ config: nextConfig, orders: store.orders });
+    await writeBillingConfigToSupabase(
+      nextConfig,
+      authCheck.email || 'loveking20178@gmail.com',
+      authCheck.provider === 'supabase' ? authCheck.token : undefined
+    );
     return res.json({ ok: true, config: nextConfig });
   });
 
@@ -1494,6 +1611,60 @@ async function startServer() {
     const store = readBillingStore();
     const authCheck = await verifyAdminBearerToken(req);
     if (authCheck.ok) {
+      const sb = getServerSupabaseForBilling(
+        authCheck.provider === 'supabase' ? authCheck.token : undefined
+      );
+      if (sb) {
+        try {
+          const { data, error } = await sb
+            .from('pos_billing_orders')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .limit(100);
+          if (!error && Array.isArray(data)) {
+            const merged = new Map<string, StoredBillingOrder>();
+            store.orders.forEach((o) => merged.set(o.id, o));
+            data.forEach((r) => {
+              const id = String(r.id || '');
+              if (!id) return;
+              merged.set(id, {
+                id,
+                ownerId: String(r.owner_id || 'guest'),
+                packageId: String(r.package_id || ''),
+                packageName: String(r.package_name || ''),
+                durationDays: Number(r.duration_days || 30),
+                amountMmk: Number(r.amount_mmk || 0),
+                paymentMethod:
+                  r.payment_method === 'free_trial' ||
+                  r.payment_method === 'kbzpay' ||
+                  r.payment_method === 'wavepay'
+                    ? r.payment_method
+                    : 'kbzpay',
+                transactionRef: String(r.transaction_ref || ''),
+                screenshotUrl: sanitizeQrOrShotDataUrl(r.screenshot_url),
+                customerName: String(r.customer_name || ''),
+                customerPhone: String(r.customer_phone || ''),
+                customerEmail: String(r.customer_email || ''),
+                currentPassCode: String(r.current_pass_code || ''),
+                status:
+                  r.status === 'approved' || r.status === 'rejected' ? r.status : 'pending',
+                issuedPassCode: String(r.issued_pass_code || ''),
+                adminNote: String(r.admin_note || ''),
+                createdAtMs: r.created_at ? Date.parse(String(r.created_at)) || 0 : 0,
+                updatedAtMs: r.updated_at ? Date.parse(String(r.updated_at)) || 0 : 0,
+              });
+            });
+            return res.json({
+              ok: true,
+              orders: Array.from(merged.values()).sort(
+                (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+              ),
+            });
+          }
+        } catch {
+          // Fallback to local store
+        }
+      }
       return res.json({ ok: true, orders: store.orders });
     }
 
@@ -1589,6 +1760,34 @@ async function startServer() {
     const nextOrders = [order, ...filtered].slice(0, 250);
     writeBillingStore({ config: store.config, orders: nextOrders });
 
+    const sb = getServerSupabaseForBilling();
+    if (sb) {
+      try {
+        await sb.from('pos_billing_orders').upsert({
+          id: order.id,
+          owner_id: order.ownerId,
+          package_id: order.packageId,
+          package_name: order.packageName,
+          duration_days: order.durationDays,
+          amount_mmk: order.amountMmk,
+          payment_method: order.paymentMethod,
+          transaction_ref: order.transactionRef,
+          screenshot_url: order.screenshotUrl,
+          customer_name: order.customerName,
+          customer_phone: order.customerPhone,
+          customer_email: order.customerEmail,
+          current_pass_code: order.currentPassCode,
+          status: 'pending',
+          issued_pass_code: '',
+          admin_note: '',
+          created_at: new Date(nowMs).toISOString(),
+          updated_at: new Date(nowMs).toISOString(),
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+
     void notifyTelegramNewBillingOrder(order);
     return res.json({ ok: true, order });
   });
@@ -1604,22 +1803,45 @@ async function startServer() {
     if (!['pending', 'approved', 'rejected'].includes(status)) {
       return res.status(400).json({ ok: false, error: 'Invalid status.' });
     }
+    const issuedPassCode = String(body.issuedPassCode ?? '').trim().toUpperCase().slice(0, 40);
+    const adminNote = String(body.adminNote ?? '').trim().slice(0, 240);
+
     const store = readBillingStore();
     const idx = store.orders.findIndex((o) => o.id === id);
-    if (idx === -1) {
-      return res.status(404).json({ ok: false, error: 'Order not found.' });
+    const nowMs = Date.now();
+
+    const sb = getServerSupabaseForBilling(
+      authCheck.provider === 'supabase' ? authCheck.token : undefined
+    );
+    if (sb) {
+      try {
+        await sb
+          .from('pos_billing_orders')
+          .update({
+            status,
+            issued_pass_code: issuedPassCode,
+            admin_note: adminNote,
+            updated_at: new Date(nowMs).toISOString(),
+          })
+          .eq('id', id);
+      } catch {
+        // Non-fatal
+      }
     }
+
+    if (idx === -1) {
+      return res.json({
+        ok: true,
+        order: { id, status, issuedPassCode, adminNote, updatedAtMs: nowMs },
+      });
+    }
+
     const updated: StoredBillingOrder = {
       ...store.orders[idx],
       status,
-      issuedPassCode: String(body.issuedPassCode ?? store.orders[idx].issuedPassCode ?? '')
-        .trim()
-        .toUpperCase()
-        .slice(0, 40),
-      adminNote: String(body.adminNote ?? store.orders[idx].adminNote ?? '')
-        .trim()
-        .slice(0, 240),
-      updatedAtMs: Date.now(),
+      issuedPassCode: issuedPassCode || store.orders[idx].issuedPassCode || '',
+      adminNote: adminNote || store.orders[idx].adminNote || '',
+      updatedAtMs: nowMs,
     };
     const nextOrders = [...store.orders];
     nextOrders[idx] = updated;
