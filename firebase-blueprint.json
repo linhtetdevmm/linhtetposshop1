@@ -221,6 +221,48 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "email", "passCode", "label", "status", "expiresAt", "maxDevices", "createdAt", "updatedAt"]
+    },
+    "BillingConfig": {
+      "title": "BillingConfig",
+      "description": "Publicly readable merchant KBZPay, WavePay QR settings and Viber contact info managed by Admin.",
+      "type": "object",
+      "properties": {
+        "kpayAccountName": { "type": "string", "maxLength": 120 },
+        "kpayNumber": { "type": "string", "maxLength": 40 },
+        "kpayQrImage": { "type": "string", "maxLength": 180000 },
+        "waveAccountName": { "type": "string", "maxLength": 120 },
+        "waveNumber": { "type": "string", "maxLength": 40 },
+        "waveQrImage": { "type": "string", "maxLength": 180000 },
+        "viberPhone": { "type": "string", "maxLength": 40 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kpayAccountName", "kpayNumber", "waveAccountName", "waveNumber", "viberPhone", "updatedBy", "updatedAt"]
+    },
+    "BillingOrder": {
+      "title": "BillingOrder",
+      "description": "Subscription purchase or renewal order submitted with KPay/WavePay 6-digit transaction number and screenshot.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "packageId": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "packageName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "durationDays": { "type": "number" },
+        "amountMmk": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["free_trial", "kbzpay", "wavepay"] },
+        "transactionRef": { "type": "string", "maxLength": 20 },
+        "screenshotUrl": { "type": "string", "maxLength": 180000 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "currentPassCode": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "issuedPassCode": { "type": "string", "maxLength": 40 },
+        "adminNote": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "packageId", "packageName", "durationDays", "amountMmk", "paymentMethod", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -267,6 +309,14 @@
     "/shops/{shopId}/staff/{staffId}": {
       "schema": { "$ref": "#/entities/StaffMember" },
       "description": "Shop staff accounts and granular permission rules belonging to a shop."
+    },
+    "/billingConfig/{configId}": {
+      "schema": { "$ref": "#/entities/BillingConfig" },
+      "description": "Admin-managed merchant KPay and WavePay QR configuration."
+    },
+    "/billingOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/BillingOrder" },
+      "description": "Customer subscription billing orders with 6-digit transaction numbers and payment screenshots."
     }
   }
 }

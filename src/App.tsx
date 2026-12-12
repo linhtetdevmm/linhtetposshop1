@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Boxes,
+  CreditCard,
   Globe,
   LayoutDashboard,
   LogIn,
@@ -48,6 +49,7 @@ import { BranchSwitcher } from './components/BranchSwitcher';
 import { RoleSwitcher } from './components/RoleSwitcher';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { AccessGateScreen } from './components/AccessGateScreen';
+import { BillingModal } from './components/BillingModal';
 import { DashboardView } from './components/views/DashboardView';
 import { PosSalesView } from './components/views/PosSalesView';
 import { ProductsView } from './components/views/ProductsView';
@@ -106,6 +108,7 @@ function PosShell() {
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [voucherSale, setVoucherSale] = useState<Sale | null>(null);
+  const [billingOpen, setBillingOpen] = useState(false);
   const [customStockThreshold, setCustomStockThreshold] = useState<number | null>(() =>
     loadStockThreshold(activeShopId)
   );
@@ -640,12 +643,21 @@ function PosShell() {
 
           <div className="flex items-center gap-2 shrink-0">
             <RoleSwitcher onManageStaff={() => setActiveTab('staff')} />
+            <button
+              type="button"
+              onClick={() => setBillingOpen(true)}
+              className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg border border-burgundy-200 dark:border-burgundy-800/80 bg-burgundy-50/85 hover:bg-burgundy-100/90 dark:bg-burgundy-950/50 dark:hover:bg-burgundy-950/80 text-burgundy-800 dark:text-burgundy-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <CreditCard className="w-3.5 h-3.5 shrink-0" />
+              <span>Billing</span>
+            </button>
             {canOpenSettings && (
               <SubscriptionBadge
                 onOpenSettings={() => {
                   setSettingsTab('profile');
                   setActiveTab('settings');
                 }}
+                onOpenBilling={() => setBillingOpen(true)}
               />
             )}
             {effectivePermissions.viewStock && (
@@ -762,6 +774,9 @@ function PosShell() {
 
       {/* Voucher PNG / PDF / Telegram Modal */}
       <VoucherModal sale={voucherSale} onClose={() => setVoucherSale(null)} />
+
+      {/* Billing & Subscription Plans Modal */}
+      <BillingModal open={billingOpen} onClose={() => setBillingOpen(false)} />
 
       {/* Lightweight Toast Notification */}
       {toast && (

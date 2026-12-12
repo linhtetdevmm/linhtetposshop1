@@ -4,6 +4,7 @@ import {
   CalendarPlus,
   CheckCircle2,
   Copy,
+  CreditCard,
   Edit3,
   ExternalLink,
   Eye,
@@ -64,6 +65,8 @@ import {
   type UserLicense,
 } from '../../types/pos';
 import { usePos } from '../../context/PosContext';
+import { fetchAdminBillingOrders } from '../../lib/billingService';
+import { AdminBillingTab } from './AdminBillingTab';
 
 interface AdminAccessViewProps {
   onNavigate: (tab: NavTab) => void;
@@ -75,11 +78,12 @@ interface ShopRow extends ShopSettings {
 
 const DURATION_PRESETS = [
   { days: 7, my: '၇ ရက်', en: '7 Days' },
-  { days: 30, my: '၁ လ (၃၀ ရက်)', en: '1 Month' },
-  { days: 60, my: '၂ လ (၆၀ ရက်)', en: '2 Months' },
-  { days: 90, my: '၃ လ (၉၀ ရက်)', en: '3 Months' },
-  { days: 180, my: '၆ လ (၁၈၀ ရက်)', en: '6 Months' },
-  { days: 365, my: '၁ နှစ် (၃၆၅ ရက်)', en: '1 Year' },
+  { days: 30, my: '၁ လ FREE (၃၀ ရက်)', en: '1 Month (30d)' },
+  { days: 33, my: '၁ လ + ၃ ရက် (၃၃ ရက်)', en: '1M + 03D (33d)' },
+  { days: 67, my: '၂ လ + ၇ ရက် (၆၇ ရက်)', en: '2M + 07D (67d)' },
+  { days: 105, my: '၃ လ + ၁၅ ရက် (၁၀၅ ရက်)', en: '3M + 15D (105d)' },
+  { days: 180, my: '၅ လ + ၃၀ ရက် (၁၈၀ ရက်)', en: '5M + 30D (180d)' },
+  { days: 360, my: '၁၀ လ + ၆၀ ရက် (၃၆၀ ရက်)', en: '10M + 60D (360d)' },
 ];
 
 const FIXED_KEY_SHARE_URL = 'https://linpos.linhtetit.org';
@@ -94,7 +98,8 @@ function buildKeyLink(passCode?: string, includePassQuery = true): string {
 export const AdminAccessView: React.FC<AdminAccessViewProps> = ({ onNavigate }) => {
   const { user, isAdmin, lang, showToast, adminSelectShop, activeShopId } = usePos();
 
-  const [subTab, setSubTab] = useState<'passes' | 'users'>('passes');
+  const [subTab, setSubTab] = useState<'passes' | 'users' | 'billing'>('passes');
+  const [pendingBillingCount, setPendingBillingCount] = useState(0);
   const [passes, setPasses] = useState<AccessPass[]>([]);
   const [licenses, setLicenses] = useState<UserLicense[]>([]);
   const [shops, setShops] = useState<ShopRow[]>([]);
@@ -259,6 +264,20 @@ export const AdminAccessView: React.FC<AdminAccessViewProps> = ({ onNavigate }) 
       u3();
     };
   }, [isAdmin, user, showToast]);
+
+  useEffect(() => {
+    if (!isAdmin || !user) return;
+    let active = true;
+    fetchAdminBillingOrders(user.provider)
+      .then((list) => {
+        if (!active) return;
+        setPendingBillingCount(list.filter((o) => o.status === 'pending').length);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, user]);
 
   const nowMs = Date.now();
 
@@ -1041,6 +1060,23 @@ export const AdminAccessView: React.FC<AdminAccessViewProps> = ({ onNavigate }) 
             ? `Gmail အသုံးပြုသူနှင့် ဆိုင်များ (${shops.length})`
             : `Gmail Users & Shops (${shops.length})`}
         </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('billing')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors ${
+            subTab === 'billing'
+              ? 'bg-white dark:bg-titanium-900 text-burgundy-800 dark:text-burgundy-200 shadow-xs'
+              : 'text-titanium-600 dark:text-titanium-400 hover:text-titanium-900 dark:hover:text-titanium-50'
+          }`}
+        >
+          <CreditCard className="w-3.5 h-3.5" />
+          <span>{lang === 'my' ? 'Billing နှင့် QR အော်ဒါများ' : 'Billing & QR Orders'}</span>
+          {pendingBillingCount > 0 && (
+            <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-bold rounded-full bg-amber-500 text-white">
+              {pendingBillingCount}
+            </span>
+          )}
+        </button>
       </div>
 
       {/* TAB 1: RANDOM PASS GENERATOR & MANAGEMENT */}
@@ -1790,6 +1826,20 @@ export const AdminAccessView: React.FC<AdminAccessViewProps> = ({ onNavigate }) 
             )}
           </div>
         </div>
+      )}
+
+      {/* TAB 3: BILLING PACKAGES, QR SETTINGS & PAYMENT ORDERS */}
+      {subTab === 'billing' && (
+        <AdminBillingTab
+          user={user}
+          lang={lang}
+          isSupabaseMode={isSupabaseMode}
+          passes={passes}
+          licenses={licenses}
+          showToast={showToast}
+          onReloadPasses={reloadSupabaseAdmin}
+          onOrdersCountChange={setPendingBillingCount}
+        />
       )}
 
       {/* Edit Pass Modal */}

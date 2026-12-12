@@ -339,6 +339,42 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidBillingConfig(data) {
+      return data.keys().hasAll(['kpayAccountName', 'kpayNumber', 'waveAccountName', 'waveNumber', 'viberPhone', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['kpayAccountName', 'kpayNumber', 'kpayQrImage', 'waveAccountName', 'waveNumber', 'waveQrImage', 'viberPhone', 'updatedBy', 'updatedAt'])
+        && data.kpayAccountName is string && data.kpayAccountName.size() >= 1 && data.kpayAccountName.size() <= 120
+        && data.kpayNumber is string && data.kpayNumber.size() >= 1 && data.kpayNumber.size() <= 40
+        && isOptString(data, 'kpayQrImage', 180000)
+        && data.waveAccountName is string && data.waveAccountName.size() >= 1 && data.waveAccountName.size() <= 120
+        && data.waveNumber is string && data.waveNumber.size() >= 1 && data.waveNumber.size() <= 40
+        && isOptString(data, 'waveQrImage', 180000)
+        && data.viberPhone is string && data.viberPhone.size() >= 1 && data.viberPhone.size() <= 40
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBillingOrder(data) {
+      return data.keys().hasAll(['ownerId', 'packageId', 'packageName', 'durationDays', 'amountMmk', 'paymentMethod', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'packageId', 'packageName', 'durationDays', 'amountMmk', 'paymentMethod', 'transactionRef', 'screenshotUrl', 'customerName', 'customerPhone', 'customerEmail', 'currentPassCode', 'status', 'issuedPassCode', 'adminNote', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.packageId is string && data.packageId.size() >= 1 && data.packageId.size() <= 48
+        && data.packageName is string && data.packageName.size() >= 1 && data.packageName.size() <= 120
+        && data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 3650
+        && data.amountMmk is number && data.amountMmk >= 0 && data.amountMmk <= 100000000
+        && data.paymentMethod in ['free_trial', 'kbzpay', 'wavepay']
+        && isOptString(data, 'transactionRef', 20)
+        && isOptString(data, 'screenshotUrl', 180000)
+        && isOptString(data, 'customerName', 120)
+        && isOptString(data, 'customerPhone', 40)
+        && isOptString(data, 'customerEmail', 160)
+        && isOptString(data, 'currentPassCode', 40)
+        && data.status in ['pending', 'approved', 'rejected']
+        && isOptString(data, 'issuedPassCode', 40)
+        && isOptString(data, 'adminNote', 240)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Admin Registry Collection (Primary Admin Managed)
     // -------------------------------------------------------------------------
@@ -726,6 +762,46 @@ service cloud.firestore {
 
         allow delete: if isVerified() && isValidId(shopId) && isValidId(staffId) && (isShopOwner(shopId) || isAdmin());
       }
+    }
+
+    // -------------------------------------------------------------------------
+    // Public Merchant Payment QR Config (Admin Managed)
+    // -------------------------------------------------------------------------
+    match /billingConfig/{configId} {
+      allow get: if isValidId(configId) && (configId == 'public' || isAdmin());
+      allow list: if isPrimaryAdmin();
+      allow create, update: if isAdmin()
+        && configId == 'public'
+        && isValidBillingConfig(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(configId);
+    }
+
+    // -------------------------------------------------------------------------
+    // Subscription Payment Orders & Screenshots
+    // -------------------------------------------------------------------------
+    match /billingOrders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (isAdmin() || existing().ownerId == request.auth.uid);
+      allow list: if isPrimaryAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+
+      allow create: if isVerified()
+        && isValidId(orderId)
+        && isValidBillingOrder(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(orderId)
+        && isValidBillingOrder(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow delete: if isAdmin() && isValidId(orderId);
     }
   }
 }

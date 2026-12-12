@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CalendarClock, KeyRound, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react';
+import { CalendarClock, CreditCard, KeyRound, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react';
 import { usePos } from '../context/PosContext';
 import {
   formatExpiryDate,
@@ -11,9 +11,13 @@ import {
 
 interface SubscriptionBadgeProps {
   onOpenSettings: () => void;
+  onOpenBilling?: () => void;
 }
 
-export const SubscriptionBadge: React.FC<SubscriptionBadgeProps> = ({ onOpenSettings }) => {
+export const SubscriptionBadge: React.FC<SubscriptionBadgeProps> = ({
+  onOpenSettings,
+  onOpenBilling,
+}) => {
   const {
     lang,
     isAdmin,
@@ -259,26 +263,41 @@ export const SubscriptionBadge: React.FC<SubscriptionBadgeProps> = ({ onOpenSett
           </div>
 
           {/* Actions */}
-          <div className="pt-2.5 border-t border-titanium-100 dark:border-titanium-800 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={checking}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-titanium-700 dark:text-titanium-200 bg-titanium-100 dark:bg-titanium-800 hover:bg-titanium-200 dark:hover:bg-titanium-700 disabled:opacity-50 rounded-lg transition-colors"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-              {lang === 'my' ? 'ပြန်စစ်မည်' : 'Refresh'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                onOpenSettings();
-              }}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-lg transition-colors"
-            >
-              {lang === 'my' ? 'အသေးစိတ်ကြည့်မည်' : 'View Details'}
-            </button>
+          <div className="pt-2.5 border-t border-titanium-100 dark:border-titanium-800 space-y-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRefresh}
+                disabled={checking}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-titanium-700 dark:text-titanium-200 bg-titanium-100 dark:bg-titanium-800 hover:bg-titanium-200 dark:hover:bg-titanium-700 disabled:opacity-50 rounded-lg transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
+                {lang === 'my' ? 'ပြန်စစ်မည်' : 'Refresh'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenSettings();
+                }}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-burgundy-700 hover:bg-burgundy-800 dark:bg-burgundy-600 dark:hover:bg-burgundy-500 rounded-lg transition-colors"
+              >
+                {lang === 'my' ? 'အသေးစိတ်ကြည့်မည်' : 'View Details'}
+              </button>
+            </div>
+            {onOpenBilling && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenBilling();
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800/70 rounded-lg transition-colors"
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                {lang === 'my' ? 'Billing / သက်တမ်းတိုးရန်' : 'Billing & Renewal Plans'}
+              </button>
+            )}
           </div>
         </div>
       )}

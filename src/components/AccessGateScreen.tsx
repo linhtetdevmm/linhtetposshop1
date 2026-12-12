@@ -4,6 +4,7 @@ import {
   CalendarClock,
   Check,
   Copy,
+  CreditCard,
   Globe,
   KeyRound,
   Lock,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import { usePos } from '../context/PosContext';
 import { PWAInstallButton } from './PWAInstallButton';
+import { BillingModal } from './BillingModal';
 import {
   formatExpiryDate,
   getExpiredDaysAgo,
@@ -81,6 +83,7 @@ export const AccessGateScreen: React.FC = () => {
   const [renewalInfoMsg, setRenewalInfoMsg] = useState<string | null>(null);
   const [copiedRequest, setCopiedRequest] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [billingOpen, setBillingOpen] = useState(false);
 
   const clearPassFromUrlAndStorage = () => {
     try {
@@ -298,12 +301,20 @@ export const AccessGateScreen: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setBillingOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-500/25 hover:bg-emerald-500/40 dark:bg-emerald-500/20 dark:hover:bg-emerald-500/35 border border-emerald-300/45 dark:border-emerald-400/40 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <CreditCard className="w-3.5 h-3.5 shrink-0" />
+            <span>Billing</span>
+          </button>
           <PWAInstallButton lang={lang} variant="header-dark" />
           <button
             type="button"
             onClick={() => setLang(lang === 'my' ? 'en' : 'my')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-white/12 hover:bg-white/20 dark:bg-titanium-800 dark:hover:bg-titanium-700 border border-white/15 dark:border-titanium-700 rounded-lg transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-white/12 hover:bg-white/20 dark:bg-titanium-800 dark:hover:bg-titanium-700 border border-white/15 dark:border-titanium-700 rounded-lg transition-colors whitespace-nowrap"
           >
             <Globe className="w-3.5 h-3.5" />
             {lang === 'my' ? 'မြန်မာ / EN' : 'EN / မြန်မာ'}
@@ -598,6 +609,15 @@ export const AccessGateScreen: React.FC = () => {
                     </button>
                   </div>
 
+                  <button
+                    type="button"
+                    onClick={() => setBillingOpen(true)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    {lang === 'my' ? 'Billing — Plan နှင့် သက်တမ်းတိုးနှုန်းထားများ ကြည့်မည်' : 'Open Billing & Renewal Plans'}
+                  </button>
+
                   {renewalInfoMsg && (
                     <p className="text-[11px] text-amber-900 dark:text-amber-200 bg-white/70 dark:bg-titanium-900/70 px-2.5 py-2 rounded-lg border border-amber-200/70 dark:border-amber-800/60 leading-relaxed">
                       {renewalInfoMsg}
@@ -675,6 +695,8 @@ export const AccessGateScreen: React.FC = () => {
           )}
         </div>
       </main>
+
+      <BillingModal open={billingOpen} onClose={() => setBillingOpen(false)} />
     </div>
   );
 };

@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'crypto';
+import fs from 'fs';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -1242,6 +1243,388 @@ async function startServer() {
         error: err instanceof Error ? err.message : 'Failed to pull data from Supabase.',
       });
     }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Billing QR Config & Customer Payment Submission Endpoints (KPay / WavePay)
+  // ---------------------------------------------------------------------------
+  interface StoredBillingConfig {
+    kpayAccountName: string;
+    kpayNumber: string;
+    kpayQrImage: string;
+    waveAccountName: string;
+    waveNumber: string;
+    waveQrImage: string;
+    viberPhone: string;
+    updatedAtMs: number;
+  }
+
+  interface StoredBillingOrder {
+    id: string;
+    ownerId: string;
+    packageId: string;
+    packageName: string;
+    durationDays: number;
+    amountMmk: number;
+    paymentMethod: 'free_trial' | 'kbzpay' | 'wavepay';
+    transactionRef: string;
+    screenshotUrl: string;
+    customerName: string;
+    customerPhone: string;
+    customerEmail: string;
+    currentPassCode: string;
+    status: 'pending' | 'approved' | 'rejected';
+    issuedPassCode: string;
+    adminNote: string;
+    createdAtMs: number;
+    updatedAtMs: number;
+  }
+
+  const billingStorePath = path.resolve(__dirname, '.data', 'billing-store.json');
+  const defaultBillingConfig: StoredBillingConfig = {
+    kpayAccountName: 'Lin Pos System',
+    kpayNumber: '09970340032',
+    kpayQrImage: '',
+    waveAccountName: 'Lin Pos System',
+    waveNumber: '09970340032',
+    waveQrImage: '',
+    viberPhone: '09970340032',
+    updatedAtMs: 0,
+  };
+
+  function readBillingStore(): { config: StoredBillingConfig; orders: StoredBillingOrder[] } {
+    try {
+      if (fs.existsSync(billingStorePath)) {
+        const raw = JSON.parse(fs.readFileSync(billingStorePath, 'utf8')) as {
+          config?: Partial<StoredBillingConfig>;
+          orders?: StoredBillingOrder[];
+        };
+        return {
+          config: { ...defaultBillingConfig, ...(raw.config || {}) },
+          orders: Array.isArray(raw.orders) ? raw.orders : [],
+        };
+      }
+    } catch (err) {
+      console.warn('Could not read billing store:', err);
+    }
+    return { config: { ...defaultBillingConfig }, orders: [] };
+  }
+
+  function writeBillingStore(data: { config: StoredBillingConfig; orders: StoredBillingOrder[] }) {
+    try {
+      fs.mkdirSync(path.dirname(billingStorePath), { recursive: true });
+      fs.writeFileSync(billingStorePath, JSON.stringify(data, null, 2), 'utf8');
+    } catch (err) {
+      console.warn('Could not persist billing store:', err);
+    }
+  }
+
+  async function verifyAdminBearerToken(req: express.Request): Promise<{ ok: boolean; email?: string }> {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) return { ok: false };
+
+    const provider = String(req.headers['x-auth-provider'] || '').toLowerCase();
+
+    if (provider !== 'firebase') {
+      const { url } = getSupabaseConfig();
+      const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+      if (url && serviceRoleKey) {
+        try {
+          const supabaseAdmin = createClient(url, serviceRoleKey, {
+            auth: { persistSession: false, autoRefreshToken: false },
+          });
+          const { data } = await supabaseAdmin.auth.getUser(token);
+          const email = (data?.user?.email || '').trim().toLowerCase();
+          if (email === 'loveking20178@gmail.com') {
+            return { ok: true, email };
+          }
+        } catch {
+          // Try Firebase fallback
+        }
+      }
+    }
+
+    try {
+      const fbCfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+      if (fs.existsSync(fbCfgPath)) {
+        const fbCfg = JSON.parse(fs.readFileSync(fbCfgPath, 'utf8')) as { apiKey?: string };
+        if (fbCfg.apiKey) {
+          const resp = await fetch(
+            `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(
+              fbCfg.apiKey
+            )}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ idToken: token }),
+            }
+          );
+          if (resp.ok) {
+            const payload = (await resp.json()) as {
+              users?: Array<{ email?: string; emailVerified?: boolean }>;
+            };
+            const first = payload.users?.[0];
+            if (
+              first &&
+              first.emailVerified === true &&
+              (first.email || '').trim().toLowerCase() === 'loveking20178@gmail.com'
+            ) {
+              return { ok: true, email: first.email };
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore Firebase lookup failure
+    }
+
+    return { ok: false };
+  }
+
+  function sanitizeQrOrShotDataUrl(raw: unknown): string {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (
+      /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed) &&
+      trimmed.length <= 220000
+    ) {
+      return trimmed;
+    }
+    return '';
+  }
+
+  async function notifyTelegramNewBillingOrder(order: StoredBillingOrder) {
+    const { token, chatId } = getTelegramConfig();
+    if (!token || !chatId) return;
+
+    const methodLabel =
+      order.paymentMethod === 'kbzpay'
+        ? 'KBZPay'
+        : order.paymentMethod === 'wavepay'
+        ? 'WavePay'
+        : 'First Month FREE Trial';
+
+    const captionLines = [
+      `<b>Lin Pos System — New Billing Order</b>`,
+      `Package: <b>${order.packageName}</b> (${order.durationDays} days)`,
+      `Amount: <b>${order.amountMmk.toLocaleString('en-US')} MMK</b>`,
+      `Payment: ${methodLabel}`,
+      order.transactionRef ? `Tx Ref (6-digit): <code>${order.transactionRef}</code>` : null,
+      order.customerName ? `Shop / Name: ${order.customerName}` : null,
+      order.customerPhone ? `Phone / Viber: ${order.customerPhone}` : null,
+      order.customerEmail ? `Email: ${order.customerEmail}` : null,
+      order.currentPassCode ? `Current Pass: <code>${order.currentPassCode}</code>` : null,
+      `Order ID: <code>${order.id}</code>`,
+    ].filter(Boolean);
+
+    const text = captionLines.join('\n').slice(0, 1000);
+
+    try {
+      if (order.screenshotUrl.startsWith('data:image/')) {
+        const match = /^data:image\/([a-zA-Z0-9]+);base64,(.+)$/.exec(order.screenshotUrl);
+        if (match) {
+          const ext = match[1] === 'png' ? 'png' : 'jpg';
+          const buf = Buffer.from(match[2], 'base64');
+          const form = new FormData();
+          form.append('chat_id', chatId);
+          form.append('caption', text);
+          form.append('parse_mode', 'HTML');
+          form.append(
+            'photo',
+            new Blob([buf], { type: `image/${ext}` }),
+            `receipt-${order.id}.${ext}`
+          );
+          await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendPhoto`, {
+            method: 'POST',
+            body: form,
+          });
+          return;
+        }
+      }
+
+      await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          parse_mode: 'HTML',
+        }),
+      });
+    } catch (err) {
+      console.warn('Billing Telegram notification failed:', err);
+    }
+  }
+
+  app.get('/api/billing/config', (_req, res) => {
+    const store = readBillingStore();
+    return res.json({ ok: true, config: store.config });
+  });
+
+  app.put('/api/billing/config', async (req, res) => {
+    const authCheck = await verifyAdminBearerToken(req);
+    if (!authCheck.ok) {
+      return res.status(403).json({ ok: false, error: 'Administrator verification required.' });
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const store = readBillingStore();
+    const nextConfig: StoredBillingConfig = {
+      kpayAccountName:
+        String(body.kpayAccountName ?? store.config.kpayAccountName).trim().slice(0, 120) ||
+        'Lin Pos System',
+      kpayNumber:
+        String(body.kpayNumber ?? store.config.kpayNumber).trim().slice(0, 40) || '09970340032',
+      kpayQrImage: sanitizeQrOrShotDataUrl(body.kpayQrImage),
+      waveAccountName:
+        String(body.waveAccountName ?? store.config.waveAccountName).trim().slice(0, 120) ||
+        'Lin Pos System',
+      waveNumber:
+        String(body.waveNumber ?? store.config.waveNumber).trim().slice(0, 40) || '09970340032',
+      waveQrImage: sanitizeQrOrShotDataUrl(body.waveQrImage),
+      viberPhone:
+        String(body.viberPhone ?? store.config.viberPhone).trim().slice(0, 40) || '09970340032',
+      updatedAtMs: Date.now(),
+    };
+    writeBillingStore({ config: nextConfig, orders: store.orders });
+    return res.json({ ok: true, config: nextConfig });
+  });
+
+  app.get('/api/billing/orders', async (req, res) => {
+    const store = readBillingStore();
+    const authCheck = await verifyAdminBearerToken(req);
+    if (authCheck.ok) {
+      return res.json({ ok: true, orders: store.orders });
+    }
+
+    const idsParam = typeof req.query.ids === 'string' ? req.query.ids : '';
+    const requestedIds = new Set(
+      idsParam
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => /^[a-zA-Z0-9_-]{6,64}$/.test(s))
+        .slice(0, 20)
+    );
+    if (requestedIds.size === 0) {
+      return res.status(403).json({ ok: false, error: 'Administrator verification required.' });
+    }
+    const matching = store.orders.filter((o) => requestedIds.has(o.id));
+    return res.json({ ok: true, orders: matching });
+  });
+
+  app.post('/api/billing/orders', async (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const packageId = String(body.packageId || '').trim().slice(0, 48);
+    const packageName = String(body.packageName || '').trim().slice(0, 120);
+    const durationDays = Math.min(3650, Math.max(1, Math.round(Number(body.durationDays) || 30)));
+    const amountMmk = Math.min(100000000, Math.max(0, Math.round(Number(body.amountMmk) || 0)));
+    const paymentMethod = String(body.paymentMethod || '').trim() as
+      | 'free_trial'
+      | 'kbzpay'
+      | 'wavepay';
+    const transactionRef = String(body.transactionRef || '').trim().slice(0, 20);
+    const screenshotUrl = sanitizeQrOrShotDataUrl(body.screenshotUrl);
+    const customerName = String(body.customerName || '').trim().slice(0, 120);
+    const customerPhone = String(body.customerPhone || '').trim().slice(0, 40);
+    const customerEmail = String(body.customerEmail || '').trim().slice(0, 160);
+    const currentPassCode = String(body.currentPassCode || '').trim().toUpperCase().slice(0, 40);
+    const ownerId =
+      String(body.ownerId || 'guest').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128) ||
+      'guest';
+
+    if (!packageId || !packageName) {
+      return res.status(400).json({ ok: false, error: 'Package selection is required.' });
+    }
+    if (!['free_trial', 'kbzpay', 'wavepay'].includes(paymentMethod)) {
+      return res.status(400).json({ ok: false, error: 'Invalid payment method.' });
+    }
+    if (paymentMethod !== 'free_trial') {
+      if (!/^\d{6}$/.test(transactionRef)) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Transaction Reference must be exactly 6 digits.',
+        });
+      }
+      if (!screenshotUrl) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Payment screenshot image is required.',
+        });
+      }
+    }
+    if (!customerName && !customerPhone && !customerEmail) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Please enter your Shop Name, Phone/Viber, or Email.',
+      });
+    }
+
+    const nowMs = Date.now();
+    const rawId = typeof body.id === 'string' ? body.id.trim().replace(/[^a-zA-Z0-9_-]/g, '') : '';
+    const id = rawId || `ord_${nowMs}_${crypto.randomBytes(4).toString('hex')}`;
+
+    const order: StoredBillingOrder = {
+      id,
+      ownerId,
+      packageId,
+      packageName,
+      durationDays,
+      amountMmk,
+      paymentMethod,
+      transactionRef,
+      screenshotUrl,
+      customerName,
+      customerPhone,
+      customerEmail,
+      currentPassCode,
+      status: 'pending',
+      issuedPassCode: '',
+      adminNote: '',
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+    };
+
+    const store = readBillingStore();
+    const filtered = store.orders.filter((o) => o.id !== id);
+    const nextOrders = [order, ...filtered].slice(0, 250);
+    writeBillingStore({ config: store.config, orders: nextOrders });
+
+    void notifyTelegramNewBillingOrder(order);
+    return res.json({ ok: true, order });
+  });
+
+  app.patch('/api/billing/orders/:id', async (req, res) => {
+    const authCheck = await verifyAdminBearerToken(req);
+    if (!authCheck.ok) {
+      return res.status(403).json({ ok: false, error: 'Administrator verification required.' });
+    }
+    const id = String(req.params.id || '').trim();
+    const body = (req.body || {}) as Record<string, unknown>;
+    const status = String(body.status || '').trim() as 'pending' | 'approved' | 'rejected';
+    if (!['pending', 'approved', 'rejected'].includes(status)) {
+      return res.status(400).json({ ok: false, error: 'Invalid status.' });
+    }
+    const store = readBillingStore();
+    const idx = store.orders.findIndex((o) => o.id === id);
+    if (idx === -1) {
+      return res.status(404).json({ ok: false, error: 'Order not found.' });
+    }
+    const updated: StoredBillingOrder = {
+      ...store.orders[idx],
+      status,
+      issuedPassCode: String(body.issuedPassCode ?? store.orders[idx].issuedPassCode ?? '')
+        .trim()
+        .toUpperCase()
+        .slice(0, 40),
+      adminNote: String(body.adminNote ?? store.orders[idx].adminNote ?? '')
+        .trim()
+        .slice(0, 240),
+      updatedAtMs: Date.now(),
+    };
+    const nextOrders = [...store.orders];
+    nextOrders[idx] = updated;
+    writeBillingStore({ config: store.config, orders: nextOrders });
+    return res.json({ ok: true, order: updated });
   });
 
   if (process.env.NODE_ENV !== 'production') {
