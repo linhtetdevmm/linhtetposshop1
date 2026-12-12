@@ -509,3 +509,5 @@ DROP POLICY IF EXISTS "shwepos_public_read_billing_shop_slot" ON pos_shops;
 CREATE POLICY "shwepos_public_read_billing_shop_slot" ON pos_shops
   FOR SELECT TO anon, authenticated
   USING (owner_id = '__linpos_billing_config__');
+
+NOTIFY pgrst, 'reload schema';

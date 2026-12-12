@@ -35,7 +35,7 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { db, handleFirestoreError, isFirestoreOfflineError, OperationType } from '../../lib/firebase';
 import {
   adminCreateSupabaseUserAndBindPass,
   createSupabaseAccessPass,
@@ -229,7 +229,9 @@ export const AdminAccessView: React.FC<AdminAccessViewProps> = ({
       },
       (err) => {
         setLoading(false);
-        handleFirestoreError(err, OperationType.LIST, 'accessPasses');
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'accessPasses');
+        }
       }
     );
 
@@ -257,7 +259,11 @@ export const AdminAccessView: React.FC<AdminAccessViewProps> = ({
           .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
         setLicenses(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'userLicenses')
+      (err) => {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'userLicenses');
+        }
+      }
     );
 
     const u3 = onSnapshot(
@@ -269,7 +275,11 @@ export const AdminAccessView: React.FC<AdminAccessViewProps> = ({
         }));
         setShops(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'shops')
+      (err) => {
+        if (!isFirestoreOfflineError(err)) {
+          handleFirestoreError(err, OperationType.LIST, 'shops');
+        }
+      }
     );
 
     return () => {

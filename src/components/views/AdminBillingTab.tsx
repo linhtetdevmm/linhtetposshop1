@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock3,
@@ -20,7 +20,7 @@ import {
   Timestamp,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { db, handleFirestoreError, isFirestoreOfflineError, OperationType } from '../../lib/firebase';
 import {
   createSupabaseAccessPass,
   updateSupabaseAccessPass,
@@ -89,6 +89,7 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [previewOrder, setPreviewOrder] = useState<BillingOrderRecord | null>(null);
+  const hasSyncedOrdersCountRef = useRef(false);
 
   const loadAll = useCallback(async () => {
     setLoadingOrders(true);
@@ -99,23 +100,27 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
       ]);
       setConfig(cfg);
       setOrders(list);
-      onOrdersCountChange?.(list.filter((o) => o.status === 'pending').length);
     } finally {
       setLoadingOrders(false);
     }
-  }, [user?.provider, onOrdersCountChange]);
+  }, [user?.provider]);
 
   useEffect(() => {
     void loadAll();
     const unsubscribe = subscribeAdminBillingOrders((list) => {
       setOrders(list);
-      onOrdersCountChange?.(list.filter((o) => o.status === 'pending').length);
       setLoadingOrders(false);
     }, user?.provider);
     return () => {
       unsubscribe();
     };
-  }, [loadAll, user?.provider, onOrdersCountChange]);
+  }, [loadAll, user?.provider]);
+
+  useEffect(() => {
+    if (loadingOrders && orders.length === 0 && !hasSyncedOrdersCountRef.current) return;
+    hasSyncedOrdersCountRef.current = true;
+    onOrdersCountChange?.(orders.filter((o) => o.status === 'pending').length);
+  }, [orders, loadingOrders, onOrdersCountChange]);
 
   const filteredOrders = useMemo(() => {
     if (statusFilter === 'all') return orders;
@@ -289,7 +294,9 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
             }
             await batch.commit();
           } catch (err) {
-            handleFirestoreError(err, OperationType.UPDATE, `accessPasses/${existingPass.code}`);
+            if (!isFirestoreOfflineError(err)) {
+              handleFirestoreError(err, OperationType.UPDATE, `accessPasses/${existingPass.code}`);
+            }
           }
         }
       } else {
@@ -343,7 +350,9 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
               updatedAt: serverTimestamp(),
             });
           } catch (err) {
-            handleFirestoreError(err, OperationType.CREATE, `accessPasses/${finalPassCode}`);
+            if (!isFirestoreOfflineError(err)) {
+              handleFirestoreError(err, OperationType.CREATE, `accessPasses/${finalPassCode}`);
+            }
           }
         }
       }
@@ -358,15 +367,13 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
         provider: user.provider,
       });
 
-      setOrders((prev) => {
-        const next = prev.map((o) =>
+      setOrders((prev) =>
+        prev.map((o) =>
           o.id === order.id
             ? { ...o, status: 'approved' as const, issuedPassCode: finalPassCode }
             : o
-        );
-        onOrdersCountChange?.(next.filter((o) => o.status === 'pending').length);
-        return next;
-      });
+        )
+      );
 
       try {
         await navigator.clipboard.writeText(finalPassCode);
@@ -395,13 +402,9 @@ export const AdminBillingTab: React.FC<AdminBillingTabProps> = ({
         adminNote: 'Payment not matched',
         provider: user.provider,
       });
-      setOrders((prev) => {
-        const next = prev.map((o) =>
-          o.id === order.id ? { ...o, status: 'rejected' as const } : o
-        );
-        onOrdersCountChange?.(next.filter((o) => o.status === 'pending').length);
-        return next;
-      });
+      setOrders((prev) =>
+        prev.map((o) => (o.id === order.id ? { ...o, status: 'rejected' as const } : o))
+      );
       showToast(lang === 'my' ? 'ငြင်းပယ်မှတ်သားပြီးပါပြီ။' : 'Order marked rejected.', 'info');
     } finally {
       setBusyOrderId(null);

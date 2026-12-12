@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromCache,
   getDocFromServer,
   getDocs,
   limit,
@@ -13,7 +14,13 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isFirestoreOfflineError,
+  OperationType,
+} from './firebase';
 import { getClientSupabase } from './supabaseSync';
 import { timestampToMs } from './accessControl';
 import { sanitizeProductImageUrl } from './imageUtils';
@@ -467,10 +474,12 @@ export async function saveBillingPaymentConfig(
       firestoreSaved = true;
     } catch (err) {
       firestoreError = err instanceof Error ? err.message : 'Firestore save failed';
-      try {
-        handleFirestoreError(err, OperationType.WRITE, 'billingConfig/public');
-      } catch {
-        // Recorded in console via handleFirestoreError; continue trying Supabase/API
+      if (!isFirestoreOfflineError(err)) {
+        try {
+          handleFirestoreError(err, OperationType.WRITE, 'billingConfig/public');
+        } catch {
+          // Recorded in console via handleFirestoreError; continue trying Supabase/API
+        }
       }
     }
   }
@@ -697,10 +706,12 @@ export async function submitBillingOrder(input: {
       fbInserted = true;
     } catch (err) {
       fbErr = err instanceof Error ? err.message : 'Firestore write failed';
-      try {
-        handleFirestoreError(err, OperationType.CREATE, `billingOrders/${orderId}`);
-      } catch {
-        // Logged via handleFirestoreError; check cloud persistence flags below
+      if (!isFirestoreOfflineError(err)) {
+        try {
+          handleFirestoreError(err, OperationType.CREATE, `billingOrders/${orderId}`);
+        } catch {
+          // Logged via handleFirestoreError; check cloud persistence flags below
+        }
       }
     }
   }
@@ -846,10 +857,12 @@ export async function fetchAdminBillingOrders(_provider?: 'firebase' | 'supabase
           merged.set(d.id, mapDocToOrder(d.id, d.data()));
         });
       } catch (err) {
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'billingOrders');
-        } catch {
-          // Recorded in console
+        if (!isFirestoreOfflineError(err)) {
+          try {
+            handleFirestoreError(err, OperationType.LIST, 'billingOrders');
+          } catch {
+            // Recorded in console
+          }
         }
       }
     })(),
@@ -1035,8 +1048,17 @@ export async function updateBillingOrderStatus(options: {
   if (auth.currentUser && auth.currentUser.emailVerified) {
     try {
       const ref = doc(db, 'billingOrders', order.id);
-      const snap = await getDoc(ref);
-      if (snap.exists()) {
+      let snapExists = false;
+      try {
+        const cachedSnap = await getDocFromCache(ref);
+        snapExists = cachedSnap.exists();
+      } catch {
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          const snap = await getDoc(ref);
+          snapExists = snap.exists();
+        }
+      }
+      if (snapExists) {
         await updateDoc(ref, {
           status,
           issuedPassCode: issuedPassCode.trim().toUpperCase().slice(0, 40),
@@ -1045,10 +1067,12 @@ export async function updateBillingOrderStatus(options: {
         });
       }
     } catch (err) {
-      try {
-        handleFirestoreError(err, OperationType.UPDATE, `billingOrders/${order.id}`);
-      } catch {
-        // Logged
+      if (!isFirestoreOfflineError(err)) {
+        try {
+          handleFirestoreError(err, OperationType.UPDATE, `billingOrders/${order.id}`);
+        } catch {
+          // Logged
+        }
       }
     }
   }
